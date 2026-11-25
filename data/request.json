@@ -1,0 +1,125 @@
+{
+  "model": "deepseek-flash",
+  "temperature": 0.2,
+  "stream": false,
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a helpful ReAct agent. Think step by step, call tools when needed, and give a concise final answer."
+    },
+    {
+      "role": "user",
+      "content": "什么是Ai agent"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "add",
+        "description": "Calculate the sum of two numbers (a + b)",
+        "parameters": {
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object",
+          "properties": {
+            "a": {
+              "description": "First operand",
+              "type": "number"
+            },
+            "b": {
+              "description": "Second operand",
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_current_time",
+        "description": "Get the current local system date and time in ISO-8601 format",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "subtract",
+        "description": "Calculate the difference of two numbers (a - b)",
+        "parameters": {
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object",
+          "properties": {
+            "a": {
+              "description": "First operand",
+              "type": "number"
+            },
+            "b": {
+              "description": "Second operand",
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "divide",
+        "description": "Calculate the quotient of two numbers (a / b)",
+        "parameters": {
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object",
+          "properties": {
+            "a": {
+              "description": "First operand",
+              "type": "number"
+            },
+            "b": {
+              "description": "Second operand",
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "multiply",
+        "description": "Calculate the product of two numbers (a * b)",
+        "parameters": {
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object",
+          "properties": {
+            "a": {
+              "description": "First operand",
+              "type": "number"
+            },
+            "b": {
+              "description": "Second operand",
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto"
+}
