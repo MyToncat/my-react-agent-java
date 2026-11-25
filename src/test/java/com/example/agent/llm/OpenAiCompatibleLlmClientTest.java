@@ -1,8 +1,10 @@
 package com.example.agent.llm;
 
 import com.example.agent.agent.AgentConfig;
+import com.example.agent.agent.AgentStreamListener;
 import com.example.agent.agent.ReActAgent;
 import com.example.agent.model.AgentResult;
+import com.example.agent.tool.BuiltinTools;
 import com.example.agent.tool.Tool;
 import com.example.agent.tool.ToolRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -27,9 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link OpenAiCompatibleLlmClient} 与 {@link ReActAgent} 的本地 HTTP 闭环测试。
- * <p>通过 JDK 内置 {@link HttpServer} 模拟 DeepSeek / OpenAI Chat Completions 接口，
- * 验证请求体协议序列化、鉴权头、工具调用闭环及非 2xx 错误处理。</p>
+ * {@link OpenAiCompatibleLlmClient} 与 {@link ReActAgent} 的同步及 SSE 流式闭环测试。
  */
 class OpenAiCompatibleLlmClientTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -63,7 +63,6 @@ class OpenAiCompatibleLlmClientTest {
             int currentTurn = turn.incrementAndGet();
             String body;
             if (currentTurn == 1) {
-                // 第 1 轮返回 tool_calls，触发 Agent 调用 add 工具
                 body = """
                     {
                       "id": "chatcmpl-1",
@@ -89,7 +88,6 @@ class OpenAiCompatibleLlmClientTest {
                     }
                     """;
             } else {
-                // 第 2 轮返回最终答案（无 tool_calls）
                 body = """
                     {
                       "id": "chatcmpl-2",
@@ -153,7 +151,6 @@ class OpenAiCompatibleLlmClientTest {
         assertEquals(2, capturedRequests.size());
         assertEquals("Bearer sk-test-key", capturedAuthHeaders.get(0));
 
-        // 验证第 2 次请求已正确携带上一轮的 assistant(tool_calls) 与 tool(observation)
         JsonNode secondReq = MAPPER.readTree(capturedRequests.get(1));
         assertEquals("deepseek-flash", secondReq.get("model").asText());
         JsonNode msgs = secondReq.get("messages");
@@ -163,6 +160,80 @@ class OpenAiCompatibleLlmClientTest {
         assertEquals("tool", msgs.get(3).get("role").asText());
         assertEquals("call_add_1", msgs.get(3).get("tool_call_id").asText());
         assertEquals("42", msgs.get(3).get("content").asText());
+    }
+
+    @Test
+    void testStreamingSseWithIncrementalToolCallsAndContentTokens() throws Exception {
+        AtomicInteger turn = new AtomicInteger(0);
+        server.createContext("/chat/completions", exchange -> {
+            recordRequest(exchange);
+            int currentTurn = turn.incrementAndGet();
+            String sseBody;
+            if (currentTurn == 1) {
+                // 模拟思考过程与 tool_calls 参数分片流式下发
+                sseBody = """
+                    data: {"choices":[{"delta":{"reasoning_content":"先算 "}}]}
+
+                    data: {"choices":[{"delta":{"reasoning_content":"15 * 6"}}]}
+
+                    data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_sse_1","type":"function","function":{"name":"multiply","arguments":"{\\"a\\":"}}]}}]}
+
+                    data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" 15, \\"b\\": 6}"}}]}}]}
+
+                    data: [DONE]
+
+                    """;
+            } else {
+                // 模拟最终答案逐片段流式输出
+                sseBody = """
+                    data: {"choices":[{"delta":{"content":"结果"}}]}
+
+                    data: {"choices":[{"delta":{"content":"是 90"}}]}
+
+                    data: {"choices":[{"delta":{"content":"。"}}],"usage":{"total_tokens":128}}
+
+                    data: [DONE]
+
+                    """;
+            }
+            sendSse(exchange, sseBody);
+        });
+        server.start();
+
+        LlmConfig config = new LlmConfig(baseUrl, "sk-sse-key", "deepseek-flash", 0.2, Duration.ofSeconds(10), true);
+        OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(config);
+        ReActAgent agent = new ReActAgent(client, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults());
+
+        List<String> reasoningChunks = new ArrayList<>();
+        List<String> contentChunks = new ArrayList<>();
+        List<String> toolEvents = new ArrayList<>();
+
+        AgentResult result = agent.runStream("15 乘以 6", new AgentStreamListener() {
+            @Override
+            public void onReasoningToken(String token) {
+                reasoningChunks.add(token);
+            }
+
+            @Override
+            public void onContentToken(String token) {
+                contentChunks.add(token);
+            }
+
+            @Override
+            public void onToolResult(int step, com.example.agent.model.ToolCall toolCall, String observation, long elapsedMs) {
+                toolEvents.add(toolCall.name() + "=" + observation);
+            }
+        });
+
+        assertTrue(result.success());
+        assertEquals(2, result.stepsUsed());
+        assertEquals("结果是 90。", result.finalAnswer());
+        assertEquals(List.of("先算 ", "15 * 6"), reasoningChunks);
+        assertEquals(List.of("结果", "是 90", "。"), contentChunks);
+        assertEquals(List.of("multiply=90"), toolEvents);
+
+        JsonNode firstReq = MAPPER.readTree(capturedRequests.get(0));
+        assertTrue(firstReq.get("stream").asBoolean());
     }
 
     @Test
@@ -204,6 +275,15 @@ class OpenAiCompatibleLlmClientTest {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json; charset=UTF-8");
         exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private static void sendSse(HttpExchange exchange, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=UTF-8");
+        exchange.sendResponseHeaders(200, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
         }

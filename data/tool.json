@@ -1,0 +1,29 @@
+[
+  {
+    "role": "system",
+    "content": "You are a helpful ReAct agent. Think step by step, call tools when needed, and give a concise final answer."
+  },
+  {
+    "role": "user",
+    "content": "1 + 2"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_00_ET_oRsxFWOE6JNU8A2mWkrc1397",
+        "type": "function",
+        "function": {
+          "name": "add",
+          "arguments": "{\"b\":2,\"a\":1}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_00_ET_oRsxFWOE6JNU8A2mWkrc1397",
+    "content": "3"
+  }
+]

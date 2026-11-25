@@ -25,12 +25,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link AgentLogger} 与全链路输入输出日志记录集成测试。
+ * {@link AgentLogger} 与精简关键日志链路集成测试。
  */
 class AgentLoggerTest {
 
     @Test
-    void testLogFileCreatedWithTimestampAndRecordsFullInputOutputWithoutLeakingApiKey(@TempDir Path tempDir)
+    void testLogFileRecordsOnlyKeyInputOutputAndOmitsVerboseNoise(@TempDir Path tempDir)
         throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicInteger turn = new AtomicInteger(0);
@@ -82,16 +82,17 @@ class AgentLoggerTest {
                 "sk-super-secret-token-12345",
                 "deepseek-flash",
                 0.2,
-                Duration.ofSeconds(5)
+                Duration.ofSeconds(5),
+                false
             );
             OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(config, logger);
             ReActAgent agent = new ReActAgent(client, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults(), logger);
 
-            String input = "6 乘以 7 等于多少？\n/exit\n";
+            String input = "/help\n6 乘以 7 等于多少？\n/exit\n";
             ByteArrayInputStream in = new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));
             PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
 
-            new InteractiveChatConsole(agent, in, out, StandardCharsets.UTF_8, true, logger).start();
+            new InteractiveChatConsole(agent, in, out, StandardCharsets.UTF_8, true, true, logger).start();
         } finally {
             server.stop(0);
         }
@@ -99,17 +100,27 @@ class AgentLoggerTest {
         assertTrue(Files.isRegularFile(logFile));
         String logContent = Files.readString(logFile, StandardCharsets.UTF_8);
 
-        // 验证关键时间戳与全链路输入输出事件均已落盘
+        // 1. 保留关键学习日志（输入、调用参数、响应、工具入参/结果、最终输出）
         assertTrue(logContent.contains("[USER_INPUT        ] 6 乘以 7 等于多少？"));
-        assertTrue(logContent.contains("[REACT_START       ]"));
-        assertTrue(logContent.contains("[LLM_HTTP_REQUEST  ]"));
-        assertTrue(logContent.contains("[LLM_HTTP_RESPONSE ]"));
-        assertTrue(logContent.contains("[TOOL_INPUT        ]"));
-        assertTrue(logContent.contains("[TOOL_OUTPUT       ]"));
+        assertTrue(logContent.contains("[LLM_REQUEST       ]"));
+        assertTrue(logContent.contains("model=deepseek-flash"));
+        assertTrue(logContent.contains("messages=["));
+        assertTrue(logContent.contains("[LLM_RESPONSE      ]"));
+        assertTrue(logContent.contains("[TOOL_CALL         ]"));
+        assertTrue(logContent.contains("tool=multiply"));
         assertTrue(logContent.contains("observation=42"));
         assertTrue(logContent.contains("[AGENT_OUTPUT      ]"));
         assertTrue(logContent.contains("6 乘以 7 等于 42。"));
-        // 严格校验 API Key 不会泄露到日志文件中
+
+        // 2. 去除冗余噪声日志与工具 JSON Schema 重复打印
+        assertFalse(logContent.contains("SESSION_START"));
+        assertFalse(logContent.contains("SESSION_END"));
+        assertFalse(logContent.contains("COMMAND_OUTPUT"));
+        assertFalse(logContent.contains("REACT_STEP"));
+        assertFalse(logContent.contains("LLM_DECISION"));
+        assertFalse(logContent.contains("\"parameters\":{\"type\":\"object\""));
+
+        // 3. 严格校验 API Key 不泄露
         assertFalse(logContent.contains("sk-super-secret-token-12345"));
     }
 }

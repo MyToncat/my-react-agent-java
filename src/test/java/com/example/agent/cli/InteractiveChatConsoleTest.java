@@ -5,29 +5,84 @@ import com.example.agent.agent.ReActAgent;
 import com.example.agent.llm.LlmClient;
 import com.example.agent.llm.LlmException;
 import com.example.agent.llm.LlmResponse;
-import com.example.agent.llm.OfflineRuleLlmClient;
+import com.example.agent.llm.LlmStreamListener;
 import com.example.agent.model.Message;
+import com.example.agent.model.ToolCall;
 import com.example.agent.tool.BuiltinTools;
+import com.example.agent.tool.Tool;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link InteractiveChatConsole} 自助交互问答闭环测试。
- * <p>验证动态输入问答、内置斜杠命令（/tools、/trace、/reset、/exit）、多轮上下文保留及异常隔离。</p>
+ * {@link InteractiveChatConsole} 自助交互问答闭环测试（覆盖流式输出、工具调用与命令控制）。
  */
 class InteractiveChatConsoleTest {
 
     @Test
-    void testInteractiveSessionWithDynamicQueriesAndCommands() {
+    void testInteractiveSessionWithStreamingAndCommands() {
+        // 仅在测试内部构造轻量测试桩，生产代码已移除本地模拟大模型
+        LlmClient testStub = new LlmClient() {
+            @Override
+            public LlmResponse chat(List<Message> messages, Collection<Tool> availableTools) {
+                Message last = messages.get(messages.size() - 1);
+                if (last.role() == Message.Role.TOOL) {
+                    return new LlmResponse("结果：" + last.content(), List.of());
+                }
+                String query = last.content();
+                if ("125 * 8".equals(query)) {
+                    return new LlmResponse(
+                        "先计算 125 * 8",
+                        List.of(new ToolCall("c1", "multiply", Map.of("a", 125, "b", 8)))
+                    );
+                }
+                if ("10 / 0".equals(query)) {
+                    return new LlmResponse(
+                        "尝试除法",
+                        List.of(new ToolCall("c2", "divide", Map.of("a", 10, "b", 0)))
+                    );
+                }
+                if ("现在几点了".equals(query)) {
+                    return new LlmResponse(
+                        "查询当前时间",
+                        List.of(new ToolCall("c3", "get_current_time", Map.of()))
+                    );
+                }
+                if ("10 + 20".equals(query)) {
+                    return new LlmResponse(
+                        "计算加法",
+                        List.of(new ToolCall("c4", "add", Map.of("a", 10, "b", 20)))
+                    );
+                }
+                return new LlmResponse("收到：" + query, List.of());
+            }
+
+            @Override
+            public LlmResponse chatStream(
+                List<Message> messages,
+                Collection<Tool> availableTools,
+                LlmStreamListener streamListener
+            ) {
+                LlmResponse resp = chat(messages, availableTools);
+                if (resp.hasToolCalls()) {
+                    streamListener.onReasoningToken(resp.thoughtOrAnswer());
+                } else {
+                    streamListener.onContentToken(resp.thoughtOrAnswer());
+                }
+                return resp;
+            }
+        };
+
         ReActAgent agent = new ReActAgent(
-            new OfflineRuleLlmClient(),
+            testStub,
             BuiltinTools.createDefaultRegistry(),
             AgentConfig.defaults()
         );
@@ -38,9 +93,10 @@ class InteractiveChatConsoleTest {
             "125 * 8",
             "10 / 0",
             "现在几点了",
+            "/stream",
+            "10 + 20",
             "/trace",
             "/reset",
-            "什么是量子计算？",
             "/exit"
         ) + "\n";
 
@@ -56,18 +112,20 @@ class InteractiveChatConsoleTest {
         String output = outBytes.toString(StandardCharsets.UTF_8);
         assertTrue(output.contains("Java ReAct Agent 自助问答终端"));
         assertTrue(output.contains("multiply"));
+        assertTrue(output.contains("[思考]"));
+        assertTrue(output.contains("[工具#1] 调用 multiply"));
         assertTrue(output.contains("1000"));
         assertTrue(output.contains("Division by zero is not allowed"));
         assertTrue(output.contains("get_current_time"));
+        assertTrue(output.contains("流式输出已关闭"));
+        assertTrue(output.contains("Agent (2步) > 结果：30"));
         assertTrue(output.contains("推理轨迹显示已关闭"));
         assertTrue(output.contains("已清空历史上下文"));
-        assertTrue(output.contains("DEEPSEEK_API_KEY"));
         assertTrue(output.contains("再见！"));
     }
 
     @Test
     void testMultiTurnContextPreservedAndLlmErrorDoesNotCrashRepl() {
-        // 模拟多轮对话：检查第 2 轮提问时，历史中仍保留第 1 轮问答；第 2 轮抛异常后第 3 轮仍可继续
         LlmClient statefulClient = (messages, tools) -> {
             String lastContent = messages.get(messages.size() - 1).content();
             if ("触发异常".equals(lastContent)) {

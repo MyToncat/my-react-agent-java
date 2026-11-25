@@ -17,13 +17,15 @@ import java.util.Optional;
  * @param model       目标模型标识（例如 {@code deepseek-flash}、{@code deepseek-chat}）
  * @param temperature 采样温度，ReAct 工具调用场景建议使用较低温度（如 0.2）以提升参数稳定性
  * @param timeout     单次 HTTP 请求超时时长
+ * @param stream      是否默认启用 SSE 流式输出
  */
 public record LlmConfig(
     String baseUrl,
     String apiKey,
     String model,
     double temperature,
-    Duration timeout
+    Duration timeout,
+    boolean stream
 ) {
     /** DeepSeek 官方默认 API 基础地址 */
     public static final String DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com";
@@ -31,6 +33,8 @@ public record LlmConfig(
     public static final double DEFAULT_TEMPERATURE = 0.2;
     /** 默认请求超时时间 */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
+    /** 默认开启流式输出 */
+    public static final boolean DEFAULT_STREAM = true;
 
     public LlmConfig {
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -54,6 +58,13 @@ public record LlmConfig(
     }
 
     /**
+     * 兼容 5 参数构造重载（默认开启流式输出）。
+     */
+    public LlmConfig(String baseUrl, String apiKey, String model, double temperature, Duration timeout) {
+        this(baseUrl, apiKey, model, temperature, timeout, DEFAULT_STREAM);
+    }
+
+    /**
      * 使用 DeepSeek 默认地址和推荐参数快速构建配置。
      */
     public static LlmConfig deepSeek(String apiKey, String model) {
@@ -62,13 +73,14 @@ public record LlmConfig(
             apiKey,
             model,
             DEFAULT_TEMPERATURE,
-            DEFAULT_TIMEOUT
+            DEFAULT_TIMEOUT,
+            DEFAULT_STREAM
         );
     }
 
     /**
      * 尝试加载配置（同时读取系统环境变量与默认 {@code .env} 文件）。
-     * <p>当未检测到有效 API Key 时返回 {@link Optional#empty()}，方便调用方决定是否降级为 Mock 模式。</p>
+     * <p>当未检测到有效 API Key 时返回 {@link Optional#empty()}，方便调用方决定是否降级为离线模式。</p>
      *
      * @param defaultModel 未显式指定模型时使用的默认模型名
      * @return 配置完整时返回 {@link LlmConfig}，否则返回空
@@ -106,7 +118,6 @@ public record LlmConfig(
 
     /**
      * 从主配置源（如系统环境变量）与次配置源（如 {@code .env} 文件）合并构建 {@link LlmConfig}。
-     * <p>抽离为包内可测方法，便于单元测试独立验证覆盖优先级与可选参数解析。</p>
      */
     static Optional<LlmConfig> fromSources(
         Map<String, String> primaryEnv,
@@ -135,18 +146,23 @@ public record LlmConfig(
             DEFAULT_TIMEOUT.toSeconds(),
             "LLM_TIMEOUT_SECONDS"
         );
+        boolean stream = parseBooleanOrDefault(
+            resolveKey(primaryEnv, dotEnv, "LLM_STREAM"),
+            DEFAULT_STREAM
+        );
         return Optional.of(new LlmConfig(
             baseUrl,
             apiKey,
             model,
             temperature,
-            Duration.ofSeconds(timeoutSeconds)
+            Duration.ofSeconds(timeoutSeconds),
+            stream
         ));
     }
 
     /**
      * 解析最终的 Chat Completions 请求地址。
-     * <p>兼容三种常见写法：完整端点（已含 {@code /chat/completions}）、带 {@code /v1} 前缀的网关地址、
+     * <p>兼容完整端点（已含 {@code /chat/completions}）、带 {@code /v1} 前缀的网关地址、
      * 以及类似 {@code https://api.deepseek.com} 的根地址。</p>
      */
     public String chatCompletionsEndpoint() {
@@ -161,14 +177,12 @@ public record LlmConfig(
         Map<String, String> dotEnv,
         String... keys
     ) {
-        // 先按优先级键名遍历主配置源（系统环境变量）
         for (String key : keys) {
             String value = primaryEnv == null ? null : primaryEnv.get(key);
             if (value != null && !value.isBlank()) {
                 return value.trim();
             }
         }
-        // 主配置源未命中时，再回退读取 .env 文件中的对应键
         for (String key : keys) {
             String value = dotEnv == null ? null : dotEnv.get(key);
             if (value != null && !value.isBlank()) {
@@ -198,6 +212,13 @@ public record LlmConfig(
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("Invalid integer value for " + keyName + ": " + raw, e);
         }
+    }
+
+    private static boolean parseBooleanOrDefault(String raw, boolean defaultValue) {
+        if (raw == null) {
+            return defaultValue;
+        }
+        return Boolean.parseBoolean(raw);
     }
 
     private static String stripTrailingSlashes(String value) {

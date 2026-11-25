@@ -13,7 +13,7 @@ import java.util.Objects;
 /**
  * ReAct (Reason + Act) 核心循环引擎。
  * <p>通过持续执行「模型推理(Reason) -> 退出判定 -> 工具执行(Act) -> 观察回填(Observe)」闭环，
- * 直到模型产出最终答案或触及最大步数护栏为止。同时支持单轮无状态执行与多轮会话记忆复用。</p>
+ * 直到模型产出最终答案或触及最大步数护栏为止。支持同步返回与实时流式回调两种执行方式。</p>
  */
 public class ReActAgent {
     private final LlmClient llmClient;
@@ -26,7 +26,7 @@ public class ReActAgent {
     }
 
     /**
-     * 允许注入 {@link AgentLogger}，用于记录推理步骤、工具输入输出及耗时指标。
+     * 允许注入 {@link AgentLogger}，仅记录关键的工具调用参数、观察结果及熔断异常。
      */
     public ReActAgent(
         LlmClient llmClient,
@@ -48,89 +48,79 @@ public class ReActAgent {
     }
 
     /**
-     * 针对单个用户请求启动一次独立的无状态 ReAct 执行会话。
-     *
-     * @param userQuery 用户输入的问题或任务描述
-     * @return 包含执行状态、最终回答及完整消息轨迹的结果对象
+     * 同步执行单轮无状态 ReAct 问答。
      */
     public AgentResult run(String userQuery) {
-        return run(userQuery, newMemory());
+        return executeLoop(userQuery, newMemory(), false, AgentStreamListener.noop());
     }
 
     /**
-     * 在指定的 {@link Memory} 会话上下文中执行一轮 ReAct 问答，保留历史多轮对话记忆。
-     *
-     * @param userQuery 本轮用户输入的问题
-     * @param memory    会话记忆实例（由调用方跨轮次复用）
-     * @return 本轮执行状态、最终回答及当前窗口内的消息轨迹
+     * 在指定 {@link Memory} 中同步执行一轮 ReAct 问答。
      */
     public AgentResult run(String userQuery, Memory memory) {
+        return executeLoop(userQuery, memory, false, AgentStreamListener.noop());
+    }
+
+    /**
+     * 流式执行单轮无状态 ReAct 问答，并实时通过 {@link AgentStreamListener} 输出增量文本与工具事件。
+     */
+    public AgentResult runStream(String userQuery, AgentStreamListener listener) {
+        return executeLoop(userQuery, newMemory(), true, listener);
+    }
+
+    /**
+     * 在指定 {@link Memory} 中流式执行一轮 ReAct 问答，保留多轮对话上下文。
+     */
+    public AgentResult runStream(String userQuery, Memory memory, AgentStreamListener listener) {
+        return executeLoop(userQuery, memory, true, listener);
+    }
+
+    private AgentResult executeLoop(
+        String userQuery,
+        Memory memory,
+        boolean streaming,
+        AgentStreamListener listener
+    ) {
         if (userQuery == null || userQuery.isBlank()) {
             throw new IllegalArgumentException("userQuery must not be blank");
         }
         Objects.requireNonNull(memory, "memory must not be null");
+        AgentStreamListener safeListener = listener == null ? AgentStreamListener.noop() : listener;
 
-        long turnStartNanos = System.nanoTime();
-        logger.info("REACT_START", "query=" + userQuery + " | contextMessages=" + memory.snapshot().size());
         memory.add(Message.user(userQuery));
 
         for (int step = 1; step <= config.maxSteps(); step++) {
-            logger.info("REACT_STEP", "step=" + step + "/" + config.maxSteps());
-
-            // 1. Reason: 将当前上下文与可用工具传给大模型，获取思考过程及动作决策
-            LlmResponse response = llmClient.chat(memory.snapshot(), toolRegistry.allTools());
+            // 1. Reason: 根据模式选择流式或同步请求大模型
+            LlmResponse response = streaming
+                ? llmClient.chatStream(memory.snapshot(), toolRegistry.allTools(), safeListener)
+                : llmClient.chat(memory.snapshot(), toolRegistry.allTools());
             memory.add(Message.assistant(response.thoughtOrAnswer(), response.toolCalls()));
-            logger.info(
-                "LLM_DECISION",
-                "step=" + step
-                    + " | hasToolCalls=" + response.hasToolCalls()
-                    + " | toolCallsCount=" + response.toolCalls().size()
-                    + " | content=" + response.thoughtOrAnswer()
-            );
 
-            // 2. Exit Check: 若模型未发起任何工具调用，说明已收敛得到 Final Answer
+            // 2. Exit Check: 无工具调用表示模型已完成推理并给出最终答案
             if (!response.hasToolCalls()) {
-                long elapsedMs = (System.nanoTime() - turnStartNanos) / 1_000_000L;
-                logger.info(
-                    "REACT_COMPLETE",
-                    "success=true | stepsUsed=" + step
-                        + " | elapsedMs=" + elapsedMs
-                        + " | finalAnswer=" + response.thoughtOrAnswer()
-                );
                 return new AgentResult(true, response.thoughtOrAnswer(), step, memory.snapshot());
             }
 
-            // 3. Act & Observe: 逐个执行工具调用，并将结果（含异常文本）写回上下文
+            // 3. Act & Observe: 执行工具，并在日志中合并展示「工具入参 -> 观察结果」便于对照学习
             for (ToolCall call : response.toolCalls()) {
+                safeListener.onToolStart(step, call);
                 long toolStartNanos = System.nanoTime();
-                logger.info(
-                    "TOOL_INPUT",
-                    "id=" + call.id() + " | name=" + call.name() + " | arguments=" + call.arguments()
-                );
-
                 String observation = toolRegistry.executeSafely(call.name(), call.arguments());
-                long toolElapsedMs = (System.nanoTime() - toolStartNanos) / 1_000_000L;
+                long elapsedMs = (System.nanoTime() - toolStartNanos) / 1_000_000L;
 
                 logger.info(
-                    "TOOL_OUTPUT",
-                    "id=" + call.id()
-                        + " | name=" + call.name()
-                        + " | elapsedMs=" + toolElapsedMs
-                        + " | observation=" + observation
+                    "TOOL_CALL",
+                    String.format("step=%d | tool=%s | args=%s -> observation=%s (%dms)",
+                        step, call.name(), call.arguments(), observation, elapsedMs)
                 );
+                safeListener.onToolResult(step, call, observation, elapsedMs);
                 memory.add(Message.toolResult(call.id(), observation));
             }
         }
 
-        // 4. Guardrail: 达到最大步数上限仍未结束时强制熔断，避免无限调用工具
-        long elapsedMs = (System.nanoTime() - turnStartNanos) / 1_000_000L;
+        // 4. Guardrail: 达到最大步数上限强制熔断
         String abortAnswer = "Reached max steps (" + config.maxSteps() + ") without a final answer.";
-        logger.warn(
-            "REACT_MAX_STEPS",
-            "success=false | stepsUsed=" + config.maxSteps()
-                + " | elapsedMs=" + elapsedMs
-                + " | message=" + abortAnswer
-        );
+        logger.warn("REACT_MAX_STEPS", "stepsUsed=" + config.maxSteps() + " | " + abortAnswer);
         return new AgentResult(false, abortAnswer, config.maxSteps(), memory.snapshot());
     }
 
