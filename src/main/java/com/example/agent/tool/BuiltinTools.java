@@ -31,6 +31,9 @@ public final class BuiltinTools {
         return registry;
     }
 
+    /**
+     * 构造双目数值运算工具（统一定义入参 {@code a}、{@code b} 的 JSON Schema 并委托具体算子执行）。
+     */
     private static Tool mathTool(String name, String description, DoubleBinaryOperator op) {
         return new Tool() {
             @Override
@@ -64,6 +67,9 @@ public final class BuiltinTools {
         };
     }
 
+    /**
+     * 构造获取当前本地系统时间（ISO-8601 带时区偏移格式）的无参工具。
+     */
     private static Tool currentTimeTool() {
         return new Tool() {
             @Override
@@ -91,6 +97,9 @@ public final class BuiltinTools {
         };
     }
 
+    /**
+     * 从工具入参中提取数值字段，同时兼容 JSON 数字类型与可解析的数字字符串。
+     */
     private static double requireNumber(Map<String, Object> arguments, String key) {
         Object raw = arguments.get(key);
         if (raw instanceof Number number) {
@@ -102,6 +111,9 @@ public final class BuiltinTools {
         throw new IllegalArgumentException("Missing or invalid numeric parameter: " + key);
     }
 
+    /**
+     * 格式化计算结果：若数值精确等价于整数则省略小数点后的 {@code .0}。
+     */
     private static String formatNumber(double value) {
         if (value == Math.rint(value) && Math.abs(value) <= Long.MAX_VALUE) {
             return String.valueOf((long) value);
@@ -109,6 +121,7 @@ public final class BuiltinTools {
         return String.valueOf(value);
     }
 
+    /** 二元浮点运算函数式接口 */
     @FunctionalInterface
     private interface DoubleBinaryOperator {
         double apply(double a, double b);

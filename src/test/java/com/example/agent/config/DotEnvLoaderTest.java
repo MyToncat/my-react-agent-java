@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DotEnvLoaderTest {
 
+    /** 验证 .env 语法解析：BOM、注释、export 前缀、单双引号、转义与行尾注释剥离 */
     @Test
     void testParseDotEnvSyntaxAndQuotes(@TempDir Path tempDir) throws Exception {
         Path envFile = tempDir.resolve(".env");
@@ -39,6 +40,7 @@ class DotEnvLoaderTest {
         assertEquals("", values.get("EMPTY_VALUE"));
     }
 
+    /** 验证当指定 .env 文件不存在时安全返回空映射 */
     @Test
     void testMissingFileReturnsEmptyMap(@TempDir Path tempDir) {
         Map<String, String> values = DotEnvLoader.load(tempDir.resolve("non-existent.env"));

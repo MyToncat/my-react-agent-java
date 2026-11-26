@@ -172,6 +172,9 @@ public record LlmConfig(
         return baseUrl + "/chat/completions";
     }
 
+    /**
+     * 按键名优先级从主配置源（系统环境变量）与次配置源（.env 文件）中读取首个非空配置项。
+     */
     private static String resolveKey(
         Map<String, String> primaryEnv,
         Map<String, String> dotEnv,
@@ -192,6 +195,7 @@ public record LlmConfig(
         return null;
     }
 
+    /** 解析浮点型配置项，未配置时返回默认值，格式非法时抛出包含键名的明确异常 */
     private static double parseDoubleOrDefault(String raw, double defaultValue, String keyName) {
         if (raw == null) {
             return defaultValue;
@@ -203,6 +207,7 @@ public record LlmConfig(
         }
     }
 
+    /** 解析长整型配置项，未配置时返回默认值，格式非法时抛出包含键名的明确异常 */
     private static long parseLongOrDefault(String raw, long defaultValue, String keyName) {
         if (raw == null) {
             return defaultValue;
@@ -214,6 +219,7 @@ public record LlmConfig(
         }
     }
 
+    /** 解析布尔型配置项，未配置时返回默认值 */
     private static boolean parseBooleanOrDefault(String raw, boolean defaultValue) {
         if (raw == null) {
             return defaultValue;
@@ -221,6 +227,7 @@ public record LlmConfig(
         return Boolean.parseBoolean(raw);
     }
 
+    /** 剥离基础 URL 末尾多余的反斜杠/正斜杠，避免端点拼接出现双斜杠 */
     private static String stripTrailingSlashes(String value) {
         int end = value.length();
         while (end > 0 && value.charAt(end - 1) == '/') {

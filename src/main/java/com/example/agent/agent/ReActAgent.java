@@ -26,6 +26,13 @@ public class ReActAgent {
     private final AgentConfig config;
     private final AgentLogger logger;
 
+    /**
+     * 构建不启用文件日志的 ReAct Agent 实例。
+     *
+     * @param llmClient    大模型调用客户端
+     * @param toolRegistry 工具注册中心
+     * @param config       Agent 运行护栏与提示词配置
+     */
     public ReActAgent(LlmClient llmClient, ToolRegistry toolRegistry, AgentConfig config) {
         this(llmClient, toolRegistry, config, AgentLogger.noop());
     }
@@ -80,6 +87,15 @@ public class ReActAgent {
         return executeLoop(userQuery, memory, true, listener);
     }
 
+    /**
+     * 执行 ReAct 核心推理-行动循环（支持同步与流式两种模式）。
+     *
+     * @param userQuery 用户本轮提问
+     * @param memory    会话上下文记忆
+     * @param streaming 是否启用流式推理与回调
+     * @param listener  流式事件监听器
+     * @return 本轮执行结果与消息轨迹
+     */
     private AgentResult executeLoop(
         String userQuery,
         Memory memory,
@@ -134,6 +150,9 @@ public class ReActAgent {
         return new AgentResult(false, abortAnswer, config.maxSteps(), memory.snapshot());
     }
 
+    /**
+     * 将单次工具调用的步数、入参、观察结果及耗时格式化为结构化多行日志文本。
+     */
     private static String formatToolCallLog(int step, ToolCall call, String observation, long elapsedMs) {
         String argsText = formatArguments(call.arguments());
         String obsText = (observation == null || observation.isEmpty()) ? "<empty>" : observation;
@@ -146,6 +165,7 @@ public class ReActAgent {
         sb.append("\nArguments  : ").append(argsText)
             .append("\nObservation: ");
         if (obsText.contains("\n")) {
+            // 多行观察结果换行并缩进，保持日志块对齐可读
             sb.append('\n').append("  ").append(obsText.replace("\r\n", "\n").replace("\n", "\n  "));
         } else {
             sb.append(obsText);
@@ -154,6 +174,9 @@ public class ReActAgent {
         return sb.toString();
     }
 
+    /**
+     * 按参数名字典序稳定序列化工具入参 Map，便于日志排查与测试断言。
+     */
     private static String formatArguments(Map<String, Object> arguments) {
         if (arguments == null || arguments.isEmpty()) {
             return "{}";
@@ -164,6 +187,9 @@ public class ReActAgent {
             .collect(Collectors.joining(", ", "{", "}"));
     }
 
+    /**
+     * 格式化单个工具参数值，对字符串中的反斜杠与双引号做转义。
+     */
     private static String formatArgValue(Object value) {
         if (value == null) {
             return "null";

@@ -39,6 +39,7 @@ class OpenAiCompatibleLlmClientTest {
     private final List<String> capturedRequests = new ArrayList<>();
     private final List<String> capturedAuthHeaders = new ArrayList<>();
 
+    /** 启动本地模拟 HTTP Server 并清空请求捕获缓冲 */
     @BeforeEach
     void setUp() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -48,6 +49,7 @@ class OpenAiCompatibleLlmClientTest {
         capturedAuthHeaders.clear();
     }
 
+    /** 停止本地模拟 HTTP Server 释放端口 */
     @AfterEach
     void tearDown() {
         if (server != null) {
@@ -55,6 +57,7 @@ class OpenAiCompatibleLlmClientTest {
         }
     }
 
+    /** 验证同步模式下从工具调用到最终答复的完整两步 ReAct 闭环与协议字段序列化 */
     @Test
     void testEndToEndReActLoopWithOpenAiCompatibleEndpoint() throws Exception {
         AtomicInteger turn = new AtomicInteger(0);
@@ -162,6 +165,7 @@ class OpenAiCompatibleLlmClientTest {
         assertEquals("42", msgs.get(3).get("content").asText());
     }
 
+    /** 验证 SSE 流式模式下思考片段、tool_calls 参数分片聚合与正文增量回调 */
     @Test
     void testStreamingSseWithIncrementalToolCallsAndContentTokens() throws Exception {
         AtomicInteger turn = new AtomicInteger(0);
@@ -236,6 +240,7 @@ class OpenAiCompatibleLlmClientTest {
         assertTrue(firstReq.get("stream").asBoolean());
     }
 
+    /** 验证非 2xx HTTP 状态码会封装为包含状态码与响应体的 LlmException */
     @Test
     void testHttpErrorThrowsLlmExceptionWithStatusCode() {
         server.createContext("/chat/completions", exchange -> {
@@ -253,6 +258,7 @@ class OpenAiCompatibleLlmClientTest {
         assertTrue(ex.getResponseBody().contains("Invalid API key"));
     }
 
+    /** 验证根路径、带 /v1 路径及完整端点路径三种 baseUrl 的规范化拼接 */
     @Test
     void testEndpointResolutionSupportsBaseUrlWithOrWithoutV1() {
         LlmConfig root = new LlmConfig("https://api.deepseek.com/", "k", "deepseek-flash", 0.2, Duration.ofSeconds(10));
@@ -265,12 +271,14 @@ class OpenAiCompatibleLlmClientTest {
         assertEquals("https://api.deepseek.com/chat/completions", full.chatCompletionsEndpoint());
     }
 
+    /** 记录服务端收到的 Authorization 请求头与原始 JSON 请求体用于断言 */
     private void recordRequest(HttpExchange exchange) throws IOException {
         capturedAuthHeaders.add(exchange.getRequestHeaders().getFirst("Authorization"));
         String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         capturedRequests.add(reqBody);
     }
 
+    /** 发送 UTF-8 JSON 模拟响应 */
     private static void sendJson(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json; charset=UTF-8");
@@ -280,6 +288,7 @@ class OpenAiCompatibleLlmClientTest {
         }
     }
 
+    /** 发送 UTF-8 text/event-stream SSE 模拟响应 */
     private static void sendSse(HttpExchange exchange, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=UTF-8");

@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AgentLoggerTest {
 
+    /** 验证同步执行阶段的结构化业务日志、原生 HTTP 请求/响应日志、噪声过滤及密钥脱敏 */
     @Test
     void testFormattedExecutionAndRawNetworkLogsWithoutNoise(@TempDir Path tempDir)
         throws Exception {
@@ -162,6 +163,7 @@ class AgentLoggerTest {
         assertFalse(logContent.contains("sk-super-secret-token-12345"));
     }
 
+    /** 验证跨次运行以追加模式写入固定日志文件 react-agent.log，并完整保留流式原生 SSE 响应日志 */
     @Test
     void testAppendModeAcrossSessionsAndRawStreamingLogs(@TempDir Path tempDir) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

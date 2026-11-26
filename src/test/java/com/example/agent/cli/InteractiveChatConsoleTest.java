@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class InteractiveChatConsoleTest {
 
+    /** 验证交互式会话在流式/同步切换、斜杠命令与工具异常恢复场景下的完整输出 */
     @Test
     void testInteractiveSessionWithStreamingAndCommands() {
         // 仅在测试内部构造轻量测试桩，生产代码已移除本地模拟大模型
@@ -124,6 +125,7 @@ class InteractiveChatConsoleTest {
         assertTrue(output.contains("再见！"));
     }
 
+    /** 验证多轮上下文保留、/reset 清空记忆以及 LlmException 不中断 REPL 循环 */
     @Test
     void testMultiTurnContextPreservedAndLlmErrorDoesNotCrashRepl() {
         LlmClient statefulClient = (messages, tools) -> {

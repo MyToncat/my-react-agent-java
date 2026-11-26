@@ -28,8 +28,10 @@ public final class AgentLogger implements AutoCloseable {
     private static final DateTimeFormatter LOG_TS_FORMATTER =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
+    /** 跨进程/跨次运行追加日志时的会话分隔线 */
     private static final String SESSION_DIVIDER =
         "--------------------------------------------------------------------------------";
+    /** 单次运行内部不同对话轮次的分隔线 */
     private static final String TURN_DIVIDER =
         "================================================================================";
 
@@ -89,6 +91,7 @@ public final class AgentLogger implements AutoCloseable {
                 StandardOpenOption.APPEND
             );
             AgentLogger logger = new AgentLogger(target, bw);
+            // 追加到已有非空日志文件时插入空行与会话分隔线，区分不同运行批次
             if (hasExistingContent) {
                 logger.writeRawLine("");
                 logger.writeRawLine(SESSION_DIVIDER);
@@ -137,6 +140,10 @@ public final class AgentLogger implements AutoCloseable {
         write("ERROR", event, message);
     }
 
+    /**
+     * 格式化并线程安全地写入一条带时间戳、级别与事件标签的日志。
+     * <p>单行消息直接跟在标签后；多行消息自动换行并统一缩进 2 个空格，末尾追加空行以提升可读性。</p>
+     */
     private void write(String level, String event, String message) {
         if (writer == null) {
             return;
@@ -179,6 +186,9 @@ public final class AgentLogger implements AutoCloseable {
         }
     }
 
+    /**
+     * 线程安全地写入原始文本行（用于分隔线与空行）并立即刷盘。
+     */
     private void writeRawLine(String text) {
         synchronized (lock) {
             try {
@@ -191,6 +201,9 @@ public final class AgentLogger implements AutoCloseable {
         }
     }
 
+    /**
+     * 刷盘并关闭底层日志写入流。
+     */
     @Override
     public void close() {
         if (writer == null) {

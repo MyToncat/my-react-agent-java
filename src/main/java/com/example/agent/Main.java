@@ -22,15 +22,24 @@ import java.util.Optional;
  * 运行期间会在当前工作目录下以 UTF-8 编码和追加模式写入日志文件（{@code react-agent.log}）。</p>
  */
 public class Main {
+    /** 未配置模型名时使用的默认模型标识 */
     private static final String DEFAULT_MODEL = "deepseek-flash";
+    /** 允许通过 JVM 启动参数显式覆盖控制台字符集 */
     private static final String CONSOLE_CHARSET_PROPERTY = "agent.console.charset";
 
+    /**
+     * 程序入口：初始化 UTF-8 控制台输出、加载模型配置并启动交互式 ReAct 问答循环。
+     *
+     * @param args 命令行启动参数（当前未使用）
+     */
     public static void main(String[] args) {
+        // 统一绑定标准输出与标准错误流编码，避免跨平台终端中文乱码
         Charset consoleCharset = resolveConsoleCharset();
         PrintStream out = new PrintStream(System.out, true, consoleCharset);
         System.setOut(out);
         System.setErr(new PrintStream(System.err, true, consoleCharset));
 
+        // 优先加载 .env 文件（若存在），再结合环境变量构建 LLM 配置
         DotEnvLoader.LoadResult dotEnv = DotEnvLoader.loadDefault();
         Optional<LlmConfig> maybeConfig = LlmConfig.tryLoad(DEFAULT_MODEL);
         if (maybeConfig.isEmpty()) {

@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class LlmConfigTest {
 
+    /** 验证系统环境变量优先级高于 .env 配置文件 */
     @Test
     void testSystemEnvOverridesDotEnvValues() {
         Map<String, String> primaryEnv = Map.of(
@@ -43,6 +44,7 @@ class LlmConfigTest {
         assertEquals(Duration.ofSeconds(30), config.timeout());
     }
 
+    /** 验证从显式指定的 .env 文件路径加载配置 */
     @Test
     void testLoadFromExplicitEnvFile(@TempDir Path tempDir) throws Exception {
         Path envFile = tempDir.resolve(".env");
@@ -59,6 +61,7 @@ class LlmConfigTest {
         assertEquals("https://api.deepseek.com/chat/completions", config.chatCompletionsEndpoint());
     }
 
+    /** 验证非法数值配置项会抛出包含环境变量名的明确参数异常 */
     @Test
     void testInvalidNumericPropertyThrowsClearException() {
         Map<String, String> dotEnv = Map.of(

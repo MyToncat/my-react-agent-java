@@ -23,8 +23,9 @@ import java.util.Optional;
  * </p>
  */
 public final class DotEnvLoader {
-    /** 支持通过 JVM 参数 {@code -Dagent.env.file=...} 或环境变量指定自定义配置文件路径 */
+    /** 支持通过 JVM 参数 {@code -Dagent.env.file=...} 指定自定义配置文件路径 */
     public static final String ENV_FILE_PROPERTY = "agent.env.file";
+    /** 支持通过环境变量 {@code AGENT_ENV_FILE} 指定自定义配置文件路径 */
     public static final String ENV_FILE_VAR = "AGENT_ENV_FILE";
 
     private DotEnvLoader() {
@@ -103,6 +104,9 @@ public final class DotEnvLoader {
         return Collections.unmodifiableMap(result);
     }
 
+    /**
+     * 按约定优先级解析默认 {@code .env} 文件路径；若显式配置了路径但文件不存在则立即抛错。
+     */
     private static Optional<Path> resolveDefaultPath() {
         String explicit = System.getProperty(ENV_FILE_PROPERTY);
         if (explicit == null || explicit.isBlank()) {
@@ -128,6 +132,9 @@ public final class DotEnvLoader {
         return Optional.empty();
     }
 
+    /**
+     * 解析等号右侧配置值，区分双引号（支持转义）、单引号（字面量）与无引号（剥离行尾注释）三种形态。
+     */
     private static String parseValue(String rawValue) {
         if (rawValue.isEmpty()) {
             return "";
@@ -155,6 +162,9 @@ public final class DotEnvLoader {
         return rawValue;
     }
 
+    /**
+     * 查找与首字符配对的闭合引号位置，自动跳过反斜杠转义后的引号字符。
+     */
     private static int findClosingQuote(String value, char quote) {
         for (int i = 1; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -169,6 +179,9 @@ public final class DotEnvLoader {
         return -1;
     }
 
+    /**
+     * 还原双引号字符串中常见的转义序列（{@code \n}、{@code \r}、{@code \t}、{@code \"}、{@code \\}）。
+     */
     private static String unescapeDoubleQuoted(String content) {
         StringBuilder sb = new StringBuilder(content.length());
         for (int i = 0; i < content.length(); i++) {

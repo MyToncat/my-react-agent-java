@@ -52,10 +52,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final ObjectWriter prettyWriter;
     private final AgentLogger logger;
 
+    /** 构建默认客户端（使用默认 {@link HttpClient} 与 {@link ObjectMapper}，不输出文件日志）。 */
     public OpenAiCompatibleLlmClient(LlmConfig config) {
         this(config, AgentLogger.noop());
     }
 
+    /** 构建带日志记录器的客户端，连接超时沿用 {@link LlmConfig#timeout()}。 */
     public OpenAiCompatibleLlmClient(LlmConfig config, AgentLogger logger) {
         this(
             config,
@@ -67,10 +69,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         );
     }
 
+    /** 允许注入自定义 {@link HttpClient} 与 {@link ObjectMapper}（适用于单元测试或连接池复用）。 */
     public OpenAiCompatibleLlmClient(LlmConfig config, HttpClient httpClient, ObjectMapper objectMapper) {
         this(config, httpClient, objectMapper, AgentLogger.noop());
     }
 
+    /** 全参数构造方法，支持注入 HTTP 客户端、JSON 映射器与原生网络日志记录器。 */
     public OpenAiCompatibleLlmClient(
         LlmConfig config,
         HttpClient httpClient,
@@ -84,6 +88,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         this.logger = logger == null ? AgentLogger.noop() : logger;
     }
 
+    /**
+     * 执行同步 Chat Completions 请求，记录完整原生 HTTP 请求/响应日志并解析最终结果。
+     */
     @Override
     public LlmResponse chat(List<Message> messages, Collection<Tool> availableTools) {
         String endpoint = config.chatCompletionsEndpoint();
@@ -96,6 +103,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (InterruptedException e) {
+            // 恢复当前线程中断状态，避免吞掉上层取消信号
             Thread.currentThread().interrupt();
             logger.error("LLM_ERROR", formatNetworkError(endpoint, 0L, "Request interrupted"));
             throw new LlmException("LLM request interrupted", e);
@@ -123,6 +131,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return parsed.toLlmResponse();
     }
 
+    /**
+     * 执行流式 Chat Completions 请求，实时回调增量内容并在流结束后落盘完整原生 SSE/JSON 响应日志。
+     */
     @Override
     public LlmResponse chatStream(
         List<Message> messages,
@@ -145,6 +156,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException e) {
+            // 恢复当前线程中断状态
             Thread.currentThread().interrupt();
             logger.error("LLM_ERROR", formatNetworkError(endpoint, 0L, "Stream request interrupted"));
             throw new LlmException("LLM stream request interrupted", e);
@@ -183,6 +195,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
+    /**
+     * 组装带鉴权头、UTF-8 请求体与 Accept 协商头的 POST 请求对象。
+     */
     private HttpRequest buildHttpRequest(String endpoint, String requestJson, boolean stream) {
         return HttpRequest.newBuilder()
             .uri(URI.create(endpoint))
@@ -306,6 +321,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         );
     }
 
+    /**
+     * 当响应为非 SSE 的完整 JSON 时，一次性补充回调思考与正文监听器。
+     */
     private static void emitNonStreamTokens(ParsedResult parsed, LlmStreamListener listener) {
         if (!parsed.reasoning().isEmpty()) {
             listener.onReasoningToken(parsed.reasoning());
@@ -352,6 +370,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return buildRequestBody(messages, availableTools, false);
     }
 
+    /**
+     * 将内部消息模型转换为 OpenAI Chat Completions 协议消息对象（ASSISTANT 工具调用与 TOOL 观察结果遵循严格字段约定）。
+     */
     private ObjectNode serializeMessage(Message msg) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("role", toApiRole(msg.role()));
@@ -362,6 +383,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 if (msg.content() != null) {
                     node.put("content", msg.content());
                 } else {
+                    // 部分 OpenAI 兼容网关要求纯工具调用轮次显式保留 "content": null
                     node.putNull("content");
                 }
                 if (!msg.toolCalls().isEmpty()) {
@@ -384,6 +406,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return node;
     }
 
+    /**
+     * 将工具元数据及其 JSON Schema 序列化为 OpenAI {@code function} 工具定义。
+     */
     private ObjectNode serializeTool(Tool tool) {
         ObjectNode wrapper = objectMapper.createObjectNode();
         wrapper.put("type", "function");
@@ -394,6 +419,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return wrapper;
     }
 
+    /**
+     * 将工具调用参数 Map 序列化为协议要求的 JSON 字符串格式。
+     */
     private String serializeArguments(Map<String, Object> arguments) {
         try {
             return objectMapper.writeValueAsString(arguments == null ? Map.of() : arguments);
@@ -409,6 +437,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return parseFullJsonResponse(responseBody).toLlmResponse();
     }
 
+    /**
+     * 解析非流式 Chat Completions 完整 JSON 响应，提取思考文本、正文内容与工具调用列表。
+     */
     private ParsedResult parseFullJsonResponse(String responseBody) {
         try {
             JsonNode root = objectMapper.readTree(responseBody);
@@ -432,6 +463,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
+    /**
+     * 解析响应体中的 {@code tool_calls} 数组为内部 {@link ToolCall} 列表。
+     */
     private List<ToolCall> parseToolCalls(JsonNode toolCallsNode) {
         if (toolCallsNode == null || !toolCallsNode.isArray() || toolCallsNode.isEmpty()) {
             return List.of();
@@ -448,6 +482,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return calls;
     }
 
+    /**
+     * 将模型返回的 JSON 字符串参数反序列化为键值对 Map，空字符串视作无参数。
+     */
     private Map<String, Object> parseArguments(String rawArgs) {
         if (rawArgs == null || rawArgs.isBlank()) {
             return Map.of();
@@ -497,6 +534,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         logger.info("LLM_RESPONSE", sb.toString());
     }
 
+    /**
+     * 格式化非 2xx HTTP 错误响应日志（包含端点、状态码、耗时、响应头与原始响应体）。
+     */
     private String formatHttpError(
         String endpoint,
         int statusCode,
@@ -517,12 +557,19 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return sb.toString();
     }
 
+    /**
+     * 格式化网络传输、超时或线程中断阶段的异常日志。
+     */
     private static String formatNetworkError(String endpoint, long elapsedMs, String error) {
         return "URL     : POST " + endpoint
             + "\nElapsed : " + elapsedMs + " ms"
             + "\nError   : " + error;
     }
 
+    /**
+     * 将 HTTP 请求头或响应头按名称大小写不敏感排序并缩进格式化。
+     * <p>自动忽略 HTTP/2 伪头（以 {@code :} 开头），并在 {@code maskAuth=true} 时对 Authorization 头脱敏。</p>
+     */
     private static String formatHeaders(HttpHeaders headers, boolean maskAuth) {
         if (headers == null || headers.map().isEmpty()) {
             return "";
@@ -552,6 +599,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return sb.toString();
     }
 
+    /**
+     * 尝试将原始字符串美化为多行缩进 JSON；若非合法 JSON 则原样去除尾随空白返回。
+     */
     private String tryPrettyJson(String raw) {
         try {
             JsonNode node = objectMapper.readTree(raw);
@@ -561,6 +611,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
+    /**
+     * 为多行文本的每一非空行统一添加前缀缩进（规范化 CRLF 为 LF）。
+     */
     private static String indentLines(String text, String indent) {
         if (text == null || text.isEmpty()) {
             return "";
@@ -579,6 +632,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return sb.toString();
     }
 
+    /**
+     * 对 {@code Authorization} 请求头（如 {@code Bearer sk-xxxx}）中的密钥部分做脱敏掩码处理。
+     */
     private static String maskAuthorizationHeader(String headerValue) {
         if (headerValue == null || headerValue.isBlank()) {
             return "<empty>";
@@ -591,6 +647,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return maskApiKey(trimmed);
     }
 
+    /**
+     * 对明文 API Key 进行脱敏：长度大于 8 时仅保留前 3 位与后 4 位，其余统一替换为 {@code ****}。
+     */
     static String maskApiKey(String apiKey) {
         if (apiKey == null || apiKey.isBlank()) {
             return "<empty>";
@@ -602,6 +661,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return trimmed.substring(0, 3) + "****" + trimmed.substring(trimmed.length() - 4);
     }
 
+    /**
+     * 构造日志专用的紧凑美观 JSON 输出器（2 空格缩进、LF 换行、冒号仅右侧留空）。
+     */
     private static ObjectWriter createPrettyWriter(ObjectMapper mapper) {
         Separators separators = Separators.createDefaultInstance()
             .withObjectFieldValueSpacing(Separators.Spacing.AFTER);
@@ -612,6 +674,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return mapper.writer(printer);
     }
 
+    /** 读取字符流全部内容并保留逐行换行结构 */
     private static String readAll(BufferedReader reader) throws IOException {
         StringBuilder sb = new StringBuilder();
         String line;
@@ -621,10 +684,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return sb.toString();
     }
 
+    /** 计算自指定纳秒时间戳至今经过的毫秒数 */
     private static long elapsedMs(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000L;
     }
 
+    /** 将内部消息角色枚举映射为 OpenAI 协议标准 role 字符串 */
     private static String toApiRole(Message.Role role) {
         return switch (role) {
             case SYSTEM -> "system";
@@ -634,6 +699,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         };
     }
 
+    /** 安全提取 JsonNode 文本值，缺失或显式 JSON null 时返回 {@code null} */
     private static String textOrNull(JsonNode node) {
         return (node == null || node.isNull()) ? null : node.asText();
     }
@@ -647,6 +713,13 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         final StringBuilder arguments = new StringBuilder();
     }
 
+    /**
+     * 流式读取阶段输出封装，同时保留聚合后的解析结果与用于日志落盘的原始响应文本。
+     *
+     * @param parsed     聚合后的思考、正文与工具调用结果
+     * @param rawBody    原生 HTTP 响应体（完整 JSON 或原始 SSE 数据流）
+     * @param isJsonBody 响应体是否为完整 JSON（决定写日志时是否尝试美化缩进）
+     */
     private record StreamOutcome(
         ParsedResult parsed,
         String rawBody,
@@ -662,6 +735,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         String content,
         List<ToolCall> toolCalls
     ) {
+        /** 优先返回正文答案；若仅有思考文本（如部分纯思考工具调用轮次）则回退使用 reasoning */
         LlmResponse toLlmResponse() {
             String thoughtOrAnswer = !content.isBlank() ? content : reasoning;
             return new LlmResponse(thoughtOrAnswer, toolCalls);

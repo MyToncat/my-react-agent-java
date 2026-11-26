@@ -47,6 +47,9 @@ public class Memory {
         return Collections.unmodifiableList(new ArrayList<>(messages));
     }
 
+    /**
+     * 按滑动窗口上限淘汰最旧的对话消息，并确保不破坏 SYSTEM 提示词与 ASSISTANT-TOOL 配对完整性。
+     */
     private void trimIfNeeded() {
         while (messages.size() > maxMessages && messages.size() > 1) {
             // 若第 0 条是 SYSTEM 消息，则从下标 1 开始淘汰最旧的对话记录

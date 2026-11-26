@@ -31,6 +31,9 @@ public class InteractiveChatConsole {
     private boolean showTrace;
     private boolean streaming;
 
+    /**
+     * 构建交互式问答控制台（默认开启流式输出且不落盘日志）。
+     */
     public InteractiveChatConsole(
         ReActAgent agent,
         InputStream in,
@@ -41,6 +44,9 @@ public class InteractiveChatConsole {
         this(agent, in, out, charset, showTrace, true, AgentLogger.noop());
     }
 
+    /**
+     * 构建交互式问答控制台（默认开启流式输出并注入日志记录器）。
+     */
     public InteractiveChatConsole(
         ReActAgent agent,
         InputStream in,
@@ -127,6 +133,9 @@ public class InteractiveChatConsole {
         }
     }
 
+    /**
+     * 执行单轮用户提问，捕获模型或工具执行异常并记录结构化输出结果到日志。
+     */
     private void executeTurn(String query, Memory sessionMemory) {
         int traceStartIndex = sessionMemory.snapshot().size();
         long turnStartNanos = System.nanoTime();
@@ -149,6 +158,9 @@ public class InteractiveChatConsole {
         }
     }
 
+    /**
+     * 格式化单轮最终输出日志，包含状态、总步数、总耗时及多行缩进后的回答正文。
+     */
     private static String formatAgentOutputLog(AgentResult result, long elapsedMs) {
         String answer = result.finalAnswer() == null ? "" : result.finalAnswer().replace("\r\n", "\n").stripTrailing();
         StringBuilder sb = new StringBuilder();
@@ -164,6 +176,9 @@ public class InteractiveChatConsole {
         return sb.toString();
     }
 
+    /**
+     * 以流式模式执行本轮问答，通过 {@link StreamingPrinter} 实时渲染思考与回答增量。
+     */
     private AgentResult executeStreamingTurn(String query, Memory sessionMemory) {
         StreamingPrinter printer = new StreamingPrinter(out, showTrace);
         AgentResult result = agent.runStream(query, sessionMemory, printer);
@@ -171,6 +186,9 @@ public class InteractiveChatConsole {
         return result;
     }
 
+    /**
+     * 以同步模式执行本轮问答，按需打印推理轨迹并在完成后输出最终答案。
+     */
     private AgentResult executeSyncTurn(String query, Memory sessionMemory, int traceStartIndex) {
         AgentResult result = agent.run(query, sessionMemory);
         if (showTrace) {
@@ -180,6 +198,11 @@ public class InteractiveChatConsole {
         return result;
     }
 
+    /**
+     * 解析并执行交互终端内置斜杠命令（如 {@code /help}、{@code /tools}、{@code /trace}、{@code /stream}、{@code /reset}）。
+     *
+     * @return 若输入属于斜杠命令并已处理则返回 {@code true}，否则返回 {@code false} 交由 Agent 推理
+     */
     private boolean handleSlashCommand(String input, Memory sessionMemory) {
         switch (input.toLowerCase()) {
             case "/help" -> {
@@ -213,6 +236,9 @@ public class InteractiveChatConsole {
         }
     }
 
+    /**
+     * 打印同步模式下本轮新增的推理与工具调用轨迹（跳过当前用户输入及最终答复本身，避免重复刷屏）。
+     */
     private void printTurnTrace(List<Message> fullTrace, int fromIndex) {
         if (fromIndex >= fullTrace.size()) {
             return;
@@ -234,12 +260,14 @@ public class InteractiveChatConsole {
         }
     }
 
+    /** 打印交互终端启动欢迎横幅 */
     private void printWelcome() {
         out.println("====================================================");
         out.println("  Java ReAct Agent 自助问答终端（输入 /help 查看命令）");
         out.println("====================================================");
     }
 
+    /** 打印交互终端支持的内置命令说明 */
     private void printHelp() {
         out.println("可用命令：");
         out.println("  /tools   查看当前 Agent 可调用的工具列表");
@@ -249,6 +277,7 @@ public class InteractiveChatConsole {
         out.println("  /exit    退出问答终端（也可输入 quit / exit）");
     }
 
+    /** 判断用户输入是否为退出终端指令 */
     private static boolean isExitCommand(String input) {
         return "/exit".equalsIgnoreCase(input)
             || "/quit".equalsIgnoreCase(input)
@@ -271,6 +300,7 @@ public class InteractiveChatConsole {
             this.showTrace = showTrace;
         }
 
+        /** 实时输出模型思考片段，首次进入思考流时自动补齐 {@code [思考] } 前缀 */
         @Override
         public void onReasoningToken(String token) {
             if (!showTrace || token == null || token.isEmpty()) {
@@ -288,6 +318,7 @@ public class InteractiveChatConsole {
             out.flush();
         }
 
+        /** 实时输出模型正文回复片段，并在从思考流切换过来时先换行 */
         @Override
         public void onContentToken(String token) {
             if (token == null || token.isEmpty()) {
@@ -306,6 +337,7 @@ public class InteractiveChatConsole {
             streamedAnyContent = true;
         }
 
+        /** 工具开始调用时先结束当前未换行输出，并按需打印调用参数 */
         @Override
         public void onToolStart(int step, ToolCall toolCall) {
             closeOpenLine();
@@ -315,6 +347,7 @@ public class InteractiveChatConsole {
             }
         }
 
+        /** 工具返回后在同一行末尾追加观察结果与耗时 */
         @Override
         public void onToolResult(int step, ToolCall toolCall, String observation, long elapsedMs) {
             if (showTrace) {
@@ -323,6 +356,7 @@ public class InteractiveChatConsole {
             }
         }
 
+        /** 收尾当前流式问答回合，确保换行完整并补全未流式输出的最终答案 */
         private void finishTurn(AgentResult result) {
             closeOpenLine();
             // 若某些场景仅有思考文本或未触发正文流式回调，补齐最终答案输出
@@ -334,6 +368,7 @@ public class InteractiveChatConsole {
             out.flush();
         }
 
+        /** 若当前正处于思考或正文未闭合行，输出换行并重置行状态标记 */
         private void closeOpenLine() {
             if (inReasoningLine || inContentLine) {
                 out.println();
