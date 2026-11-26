@@ -121,6 +121,7 @@ public class InteractiveChatConsole {
                 continue;
             }
 
+            logger.turnSeparator();
             logger.info("USER_INPUT", input);
             executeTurn(input, sessionMemory);
         }
@@ -128,16 +129,14 @@ public class InteractiveChatConsole {
 
     private void executeTurn(String query, Memory sessionMemory) {
         int traceStartIndex = sessionMemory.snapshot().size();
+        long turnStartNanos = System.nanoTime();
         try {
             AgentResult result = streaming
                 ? executeStreamingTurn(query, sessionMemory)
                 : executeSyncTurn(query, sessionMemory, traceStartIndex);
+            long elapsedMs = (System.nanoTime() - turnStartNanos) / 1_000_000L;
 
-            logger.info(
-                "AGENT_OUTPUT",
-                String.format("success=%s | stepsUsed=%d | finalAnswer=%s",
-                    result.success(), result.stepsUsed(), result.finalAnswer())
-            );
+            logger.info("AGENT_OUTPUT", formatAgentOutputLog(result, elapsedMs));
             if (!result.success()) {
                 out.println("[提示] 本轮未能在最大步数内收敛，可尝试换个问法或输入 /reset 清空上下文。");
             }
@@ -148,6 +147,21 @@ public class InteractiveChatConsole {
             logger.error("AGENT_ERROR", e.getClass().getSimpleName() + ": " + e.getMessage());
             out.println("\n[执行异常] " + e.getMessage());
         }
+    }
+
+    private static String formatAgentOutputLog(AgentResult result, long elapsedMs) {
+        String answer = result.finalAnswer() == null ? "" : result.finalAnswer().replace("\r\n", "\n").stripTrailing();
+        StringBuilder sb = new StringBuilder();
+        sb.append("Status : ").append(result.success() ? "SUCCESS" : "ABORTED")
+            .append(" (steps=").append(result.stepsUsed())
+            .append(", elapsed=").append(elapsedMs).append(" ms)")
+            .append("\nAnswer : ");
+        if (answer.contains("\n")) {
+            sb.append('\n').append("  ").append(answer.replace("\n", "\n  "));
+        } else {
+            sb.append(answer);
+        }
+        return sb.toString();
     }
 
     private AgentResult executeStreamingTurn(String query, Memory sessionMemory) {

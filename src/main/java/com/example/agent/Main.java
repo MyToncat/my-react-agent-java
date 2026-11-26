@@ -19,14 +19,17 @@ import java.util.Optional;
  * Java ReAct Agent 启动入口。
  * <p>仅提供面向真实大模型（如 {@code deepseek-flash}）的交互式自助问答终端（默认开启流式输出），
  * 自动从 {@code .env} 配置文件或系统环境变量加载 Token 与模型配置；
- * 运行期间会在当前工作目录下生成带时间戳的日志文件（{@code react-agent-yyyyMMdd_HHmmss.log}）。</p>
+ * 运行期间会在当前工作目录下以 UTF-8 编码和追加模式写入日志文件（{@code react-agent.log}）。</p>
  */
 public class Main {
     private static final String DEFAULT_MODEL = "deepseek-flash";
+    private static final String CONSOLE_CHARSET_PROPERTY = "agent.console.charset";
 
     public static void main(String[] args) {
         Charset consoleCharset = resolveConsoleCharset();
         PrintStream out = new PrintStream(System.out, true, consoleCharset);
+        System.setOut(out);
+        System.setErr(new PrintStream(System.err, true, consoleCharset));
 
         DotEnvLoader.LoadResult dotEnv = DotEnvLoader.loadDefault();
         Optional<LlmConfig> maybeConfig = LlmConfig.tryLoad(DEFAULT_MODEL);
@@ -63,20 +66,17 @@ public class Main {
     }
 
     /**
-     * 探测交互终端实际字符集（优先使用 System.console() 编码，避免 Windows 中文终端乱码）。
+     * 解析交互终端字符集，默认统一使用 UTF-8；仅在显式配置 {@code -Dagent.console.charset} 时覆盖。
      */
     private static Charset resolveConsoleCharset() {
-        if (System.console() != null) {
-            return System.console().charset();
+        String configured = System.getProperty(CONSOLE_CHARSET_PROPERTY);
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return Charset.forName(configured.trim());
+            } catch (Exception ignored) {
+                // 非法字符集名称回退至 UTF-8
+            }
         }
-        String nativeEncoding = System.getProperty("native.encoding");
-//        if (nativeEncoding != null && !nativeEncoding.isBlank()) {
-//            try {
-//                return Charset.forName(nativeEncoding);
-//            } catch (Exception ignored) {
-//                // 回退至 UTF-8
-//            }
-//        }
         return StandardCharsets.UTF_8;
     }
 }

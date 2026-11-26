@@ -39,6 +39,9 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.0.0</version>
+                <configuration>
+                    <argLine>-Dfile.encoding=UTF-8</argLine>
+                </configuration>
             </plugin>
             <!-- 打包为包含全部依赖的可执行 Fat JAR，直接通过 java -jar 运行，无需依赖 mvn exec -->
             <plugin>

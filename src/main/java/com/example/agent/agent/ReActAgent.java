@@ -7,8 +7,13 @@ import com.example.agent.memory.Memory;
 import com.example.agent.model.AgentResult;
 import com.example.agent.model.Message;
 import com.example.agent.model.ToolCall;
+import com.example.agent.tool.Tool;
 import com.example.agent.tool.ToolRegistry;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * ReAct (Reason + Act) 核心循环引擎。
@@ -90,10 +95,19 @@ public class ReActAgent {
         memory.add(Message.user(userQuery));
 
         for (int step = 1; step <= config.maxSteps(); step++) {
+            List<Message> contextSnapshot = memory.snapshot();
+            Collection<Tool> availableTools = toolRegistry.allTools();
+            logger.info(
+                "AGENT_STEP",
+                String.format("Step %d/%d | phase=REASON | mode=%s | messages=%d | tools=%d",
+                    step, config.maxSteps(), streaming ? "stream" : "sync",
+                    contextSnapshot.size(), availableTools.size())
+            );
+
             // 1. Reason: 根据模式选择流式或同步请求大模型
             LlmResponse response = streaming
-                ? llmClient.chatStream(memory.snapshot(), toolRegistry.allTools(), safeListener)
-                : llmClient.chat(memory.snapshot(), toolRegistry.allTools());
+                ? llmClient.chatStream(contextSnapshot, availableTools, safeListener)
+                : llmClient.chat(contextSnapshot, availableTools);
             memory.add(Message.assistant(response.thoughtOrAnswer(), response.toolCalls()));
 
             // 2. Exit Check: 无工具调用表示模型已完成推理并给出最终答案
@@ -101,18 +115,14 @@ public class ReActAgent {
                 return new AgentResult(true, response.thoughtOrAnswer(), step, memory.snapshot());
             }
 
-            // 3. Act & Observe: 执行工具，并在日志中合并展示「工具入参 -> 观察结果」便于对照学习
+            // 3. Act & Observe: 执行工具，并格式化记录「工具入参 -> 观察结果」
             for (ToolCall call : response.toolCalls()) {
                 safeListener.onToolStart(step, call);
                 long toolStartNanos = System.nanoTime();
                 String observation = toolRegistry.executeSafely(call.name(), call.arguments());
                 long elapsedMs = (System.nanoTime() - toolStartNanos) / 1_000_000L;
 
-                logger.info(
-                    "TOOL_CALL",
-                    String.format("step=%d | tool=%s | args=%s -> observation=%s (%dms)",
-                        step, call.name(), call.arguments(), observation, elapsedMs)
-                );
+                logger.info("TOOL_CALL", formatToolCallLog(step, call, observation, elapsedMs));
                 safeListener.onToolResult(step, call, observation, elapsedMs);
                 memory.add(Message.toolResult(call.id(), observation));
             }
@@ -122,6 +132,46 @@ public class ReActAgent {
         String abortAnswer = "Reached max steps (" + config.maxSteps() + ") without a final answer.";
         logger.warn("REACT_MAX_STEPS", "stepsUsed=" + config.maxSteps() + " | " + abortAnswer);
         return new AgentResult(false, abortAnswer, config.maxSteps(), memory.snapshot());
+    }
+
+    private static String formatToolCallLog(int step, ToolCall call, String observation, long elapsedMs) {
+        String argsText = formatArguments(call.arguments());
+        String obsText = (observation == null || observation.isEmpty()) ? "<empty>" : observation;
+        StringBuilder sb = new StringBuilder();
+        sb.append("Step       : ").append(step)
+            .append("\nTool       : ").append(call.name());
+        if (call.id() != null && !call.id().isBlank()) {
+            sb.append(" (id=").append(call.id()).append(')');
+        }
+        sb.append("\nArguments  : ").append(argsText)
+            .append("\nObservation: ");
+        if (obsText.contains("\n")) {
+            sb.append('\n').append("  ").append(obsText.replace("\r\n", "\n").replace("\n", "\n  "));
+        } else {
+            sb.append(obsText);
+        }
+        sb.append("\nDuration   : ").append(elapsedMs).append(" ms");
+        return sb.toString();
+    }
+
+    private static String formatArguments(Map<String, Object> arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return "{}";
+        }
+        return arguments.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .map(e -> "\"" + e.getKey() + "\": " + formatArgValue(e.getValue()))
+            .collect(Collectors.joining(", ", "{", "}"));
+    }
+
+    private static String formatArgValue(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof String s) {
+            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        }
+        return String.valueOf(value);
     }
 
     /**

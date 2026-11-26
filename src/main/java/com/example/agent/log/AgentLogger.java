@@ -11,22 +11,27 @@ import java.time.format.DateTimeFormatter;
 import java.util.Objects;
 
 /**
- * 线程安全的 ReAct Agent 文件日志记录器（零外部依赖）。
+ * 线程安全的 ReAct Agent 文件日志记录器（默认 UTF-8 编码、追加写入模式）。
  * <p>职责：
  * <ul>
- *   <li>在当前工作目录下生成带时间戳的日志文件（如 {@code react-agent-20261125_150000.log}）；</li>
- *   <li>为每条日志统一加上毫秒级时间戳、级别与事件标签，记录完整输入与输出上下文；</li>
+ *   <li>在当前工作目录（或指定目录）以追加模式写入 {@code react-agent.log}；</li>
+ *   <li>为每条日志统一加上毫秒级时间戳、级别与事件标签，并针对单行/多行结构化内容做清晰排版；</li>
  *   <li>每次写入后立即 {@code flush}，确保异常退出或强制中断时日志不丢失。</li>
  * </ul>
  * </p>
  */
 public final class AgentLogger implements AutoCloseable {
-    /** 文件名时间戳格式（精确到秒，避免 Windows 文件名非法字符 ':'） */
-    private static final DateTimeFormatter FILE_TS_FORMATTER =
-        DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
+    /** 默认日志文件名（固定名称以便跨运行持续追加） */
+    public static final String DEFAULT_LOG_FILE_NAME = "react-agent.log";
+
     /** 日志行内时间戳格式（精确到毫秒） */
     private static final DateTimeFormatter LOG_TS_FORMATTER =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
+
+    private static final String SESSION_DIVIDER =
+        "--------------------------------------------------------------------------------";
+    private static final String TURN_DIVIDER =
+        "================================================================================";
 
     private final Path logFile;
     private final BufferedWriter writer;
@@ -45,33 +50,52 @@ public final class AgentLogger implements AutoCloseable {
     }
 
     /**
-     * 在当前工作目录下创建带时间戳的日志文件，文件名为 {@code react-agent-yyyyMMdd_HHmmss.log}。
+     * 在当前工作目录下以追加模式打开或创建默认日志文件 {@code react-agent.log}。
      */
     public static AgentLogger createInCurrentDirectory() {
         return createInDirectory(Path.of("."));
     }
 
     /**
-     * 在指定目录下创建带时间戳的日志文件；若目录不存在会自动创建。
+     * 在指定目录下以追加模式打开或创建 {@code react-agent.log}；若目录不存在会自动创建。
      *
      * @param directory 目标日志目录
-     * @return 已打开写入通道的 {@link AgentLogger}
+     * @return 已打开追加写入通道的 {@link AgentLogger}
      */
     public static AgentLogger createInDirectory(Path directory) {
         Objects.requireNonNull(directory, "directory must not be null");
+        return create(directory.resolve(DEFAULT_LOG_FILE_NAME));
+    }
+
+    /**
+     * 以 UTF-8 编码和追加模式打开或创建指定日志文件；若父目录不存在会自动创建。
+     *
+     * @param logFile 目标日志文件路径
+     * @return 已打开追加写入通道的 {@link AgentLogger}
+     */
+    public static AgentLogger create(Path logFile) {
+        Objects.requireNonNull(logFile, "logFile must not be null");
         try {
-            Files.createDirectories(directory);
-            String fileName = "react-agent-" + LocalDateTime.now().format(FILE_TS_FORMATTER) + ".log";
-            Path target = directory.resolve(fileName).normalize().toAbsolutePath();
+            Path target = logFile.normalize().toAbsolutePath();
+            Path parent = target.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            boolean hasExistingContent = Files.isRegularFile(target) && Files.size(target) > 0;
             BufferedWriter bw = Files.newBufferedWriter(
                 target,
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE,
                 StandardOpenOption.APPEND
             );
-            return new AgentLogger(target, bw);
+            AgentLogger logger = new AgentLogger(target, bw);
+            if (hasExistingContent) {
+                logger.writeRawLine("");
+                logger.writeRawLine(SESSION_DIVIDER);
+            }
+            return logger;
         } catch (IOException e) {
-            throw new IllegalStateException("Failed to create log file in directory: " + directory, e);
+            throw new IllegalStateException("Failed to open log file: " + logFile, e);
         }
     }
 
@@ -80,6 +104,16 @@ public final class AgentLogger implements AutoCloseable {
      */
     public Path logFile() {
         return logFile;
+    }
+
+    /**
+     * 写入一条对话轮次分隔线，便于在追加日志中快速定位每次提问的边界。
+     */
+    public void turnSeparator() {
+        if (writer == null) {
+            return;
+        }
+        writeRawLine(TURN_DIVIDER);
     }
 
     /**
@@ -109,20 +143,50 @@ public final class AgentLogger implements AutoCloseable {
         }
         String timestamp = LocalDateTime.now().format(LOG_TS_FORMATTER);
         String safeEvent = (event == null || event.isBlank()) ? "GENERAL" : event.trim();
-        // 对多行内容做缩进处理，既保留 JSON/长文本可读性，又保证每条日志以时间戳开头
         String normalizedMsg = (message == null ? "" : message)
             .replace("\r\n", "\n")
-            .replace("\n", "\n    ");
+            .stripTrailing();
 
-        String line = String.format("[%s] [%-5s] [%-18s] %s", timestamp, level, safeEvent, normalizedMsg);
+        StringBuilder entry = new StringBuilder();
+        entry.append(String.format("[%s] [%-5s] [%s]", timestamp, level, safeEvent));
+        boolean multiLine = normalizedMsg.contains("\n");
+        if (!normalizedMsg.isEmpty()) {
+            if (!multiLine) {
+                entry.append(' ').append(normalizedMsg);
+            } else {
+                String[] lines = normalizedMsg.split("\n", -1);
+                for (String line : lines) {
+                    entry.append('\n');
+                    if (!line.isEmpty()) {
+                        entry.append("  ").append(line);
+                    }
+                }
+            }
+        }
+
         synchronized (lock) {
             try {
-                writer.write(line);
+                writer.write(entry.toString());
                 writer.newLine();
+                if (multiLine) {
+                    writer.newLine();
+                }
                 writer.flush();
             } catch (IOException e) {
                 // 日志写入失败不应反向中断主业务流程，输出到标准错误供排查
                 System.err.println("[LoggerError] Failed to write log entry: " + e.getMessage());
+            }
+        }
+    }
+
+    private void writeRawLine(String text) {
+        synchronized (lock) {
+            try {
+                writer.write(text);
+                writer.newLine();
+                writer.flush();
+            } catch (IOException e) {
+                System.err.println("[LoggerError] Failed to write log divider: " + e.getMessage());
             }
         }
     }

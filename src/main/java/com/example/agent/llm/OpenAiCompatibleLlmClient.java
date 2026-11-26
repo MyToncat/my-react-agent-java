@@ -6,8 +6,12 @@ import com.example.agent.model.ToolCall;
 import com.example.agent.tool.Tool;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.util.DefaultIndenter;
+import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
+import com.fasterxml.jackson.core.util.Separators;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedReader;
@@ -16,6 +20,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -33,8 +38,8 @@ import java.util.TreeMap;
  *   <li>同步模式（{@link #chat}）：发送 {@code stream=false}，解析完整响应；</li>
  *   <li>流式模式（{@link #chatStream}）：发送 {@code stream=true}，逐行读取 SSE 分片并实时触发
  *       {@link LlmStreamListener}，同时在内部聚合增量 {@code tool_calls} 与最终文本；</li>
- *   <li>关键日志：精简记录请求参数（模型、温度、消息上下文、工具名）与核心响应（思考、正文、工具调用、Token 用量），
- *       避免重复打印大段 JSON Schema 干扰阅读，并严格屏蔽 API Key。</li>
+ *   <li>网络日志：格式化记录完整的原生 HTTP 请求（URL、请求头、原始请求 JSON 体）与原生 HTTP 响应
+ *       （状态码、响应头、原始响应体/SSE 数据流），并对 Authorization 头严格脱敏。</li>
  * </ul>
  * </p>
  */
@@ -44,6 +49,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final LlmConfig config;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
+    private final ObjectWriter prettyWriter;
     private final AgentLogger logger;
 
     public OpenAiCompatibleLlmClient(LlmConfig config) {
@@ -74,6 +80,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.prettyWriter = createPrettyWriter(this.objectMapper);
         this.logger = logger == null ? AgentLogger.noop() : logger;
     }
 
@@ -81,26 +88,29 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     public LlmResponse chat(List<Message> messages, Collection<Tool> availableTools) {
         String endpoint = config.chatCompletionsEndpoint();
         String requestJson = buildRequestBody(messages, availableTools, false);
-        logRequestSummary(endpoint, false, messages, availableTools);
+        HttpRequest request = buildHttpRequest(endpoint, requestJson, false);
+        logRawRequest(request, requestJson);
 
-        HttpRequest request = buildHttpRequest(endpoint, requestJson);
         long startNanos = System.nanoTime();
         HttpResponse<String> response;
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("LLM_ERROR", "endpoint=" + endpoint + " | interrupted=true");
+            logger.error("LLM_ERROR", formatNetworkError(endpoint, 0L, "Request interrupted"));
             throw new LlmException("LLM request interrupted", e);
         } catch (IOException e) {
             long elapsedMs = elapsedMs(startNanos);
-            logger.error("LLM_ERROR", "endpoint=" + endpoint + " | elapsedMs=" + elapsedMs + " | error=" + e.getMessage());
+            logger.error("LLM_ERROR", formatNetworkError(endpoint, elapsedMs, e.getMessage()));
             throw new LlmException("Failed to call LLM endpoint: " + e.getMessage(), e);
         }
 
         long elapsedMs = elapsedMs(startNanos);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            logger.error("LLM_ERROR", "status=" + response.statusCode() + " | elapsedMs=" + elapsedMs + " | body=" + response.body());
+            logger.error(
+                "LLM_ERROR",
+                formatHttpError(endpoint, response.statusCode(), elapsedMs, response.headers(), response.body())
+            );
             throw new LlmException(
                 "LLM API returned HTTP " + response.statusCode() + ": " + response.body(),
                 response.statusCode(),
@@ -108,8 +118,8 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             );
         }
 
+        logRawResponse(response.statusCode(), elapsedMs, response.headers(), response.body(), true);
         ParsedResult parsed = parseFullJsonResponse(response.body());
-        logResponseSummary(response.statusCode(), elapsedMs, parsed);
         return parsed.toLlmResponse();
     }
 
@@ -127,20 +137,20 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         LlmStreamListener listener = streamListener == null ? LlmStreamListener.noop() : streamListener;
         String endpoint = config.chatCompletionsEndpoint();
         String requestJson = buildRequestBody(messages, availableTools, true);
-        logRequestSummary(endpoint, true, messages, availableTools);
+        HttpRequest request = buildHttpRequest(endpoint, requestJson, true);
+        logRawRequest(request, requestJson);
 
-        HttpRequest request = buildHttpRequest(endpoint, requestJson);
         long startNanos = System.nanoTime();
         HttpResponse<InputStream> response;
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("LLM_ERROR", "endpoint=" + endpoint + " | interrupted=true");
+            logger.error("LLM_ERROR", formatNetworkError(endpoint, 0L, "Stream request interrupted"));
             throw new LlmException("LLM stream request interrupted", e);
         } catch (IOException e) {
             long elapsedMs = elapsedMs(startNanos);
-            logger.error("LLM_ERROR", "endpoint=" + endpoint + " | elapsedMs=" + elapsedMs + " | error=" + e.getMessage());
+            logger.error("LLM_ERROR", formatNetworkError(endpoint, elapsedMs, e.getMessage()));
             throw new LlmException("Failed to call LLM stream endpoint: " + e.getMessage(), e);
         }
 
@@ -150,7 +160,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 String errorBody = readAll(reader);
                 long elapsedMs = elapsedMs(startNanos);
-                logger.error("LLM_ERROR", "status=" + response.statusCode() + " | elapsedMs=" + elapsedMs + " | body=" + errorBody);
+                logger.error(
+                    "LLM_ERROR",
+                    formatHttpError(endpoint, response.statusCode(), elapsedMs, response.headers(), errorBody)
+                );
                 throw new LlmException(
                     "LLM API returned HTTP " + response.statusCode() + ": " + errorBody,
                     response.statusCode(),
@@ -158,52 +171,57 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 );
             }
 
-            ParsedResult parsed = readStreamOrFallbackJson(reader, response, listener);
+            String contentType = response.headers().firstValue("Content-Type").orElse("");
+            StreamOutcome outcome = readStreamOrFallbackJson(reader, contentType, listener);
             long elapsedMs = elapsedMs(startNanos);
-            logResponseSummary(response.statusCode(), elapsedMs, parsed);
-            return parsed.toLlmResponse();
+            logRawResponse(response.statusCode(), elapsedMs, response.headers(), outcome.rawBody(), outcome.isJsonBody());
+            return outcome.parsed().toLlmResponse();
         } catch (IOException e) {
             long elapsedMs = elapsedMs(startNanos);
-            logger.error("LLM_ERROR", "endpoint=" + endpoint + " | elapsedMs=" + elapsedMs + " | streamReadError=" + e.getMessage());
+            logger.error("LLM_ERROR", formatNetworkError(endpoint, elapsedMs, "Stream read error: " + e.getMessage()));
             throw new LlmException("Failed while reading LLM stream: " + e.getMessage(), e);
         }
     }
 
-    private HttpRequest buildHttpRequest(String endpoint, String requestJson) {
+    private HttpRequest buildHttpRequest(String endpoint, String requestJson, boolean stream) {
         return HttpRequest.newBuilder()
             .uri(URI.create(endpoint))
             .timeout(config.timeout())
             .header("Content-Type", "application/json; charset=UTF-8")
+            .header("Accept", stream ? "text/event-stream" : "application/json")
             .header("Authorization", "Bearer " + config.apiKey())
             .POST(HttpRequest.BodyPublishers.ofString(requestJson, StandardCharsets.UTF_8))
             .build();
     }
 
     /**
-     * 按标准 SSE 协议逐行读取并聚合增量；若网关忽略 stream=true 并直接返回 JSON，也能兼容解析。
+     * 按标准 SSE 协议逐行读取并聚合增量，同时保留原生响应体；若网关忽略 stream=true 并直接返回 JSON，也能兼容解析。
      */
-    private ParsedResult readStreamOrFallbackJson(
+    private StreamOutcome readStreamOrFallbackJson(
         BufferedReader reader,
-        HttpResponse<InputStream> response,
+        String contentType,
         LlmStreamListener listener
     ) throws IOException {
-        String contentType = response.headers().firstValue("Content-Type").orElse("");
         boolean isExplicitJson = contentType.contains("application/json") && !contentType.contains("event-stream");
         if (isExplicitJson) {
-            ParsedResult full = parseFullJsonResponse(readAll(reader));
+            String rawJson = readAll(reader);
+            ParsedResult full = parseFullJsonResponse(rawJson);
             emitNonStreamTokens(full, listener);
-            return full;
+            return new StreamOutcome(full, rawJson, true);
         }
 
         StringBuilder reasoningBuf = new StringBuilder();
         StringBuilder contentBuf = new StringBuilder();
         Map<Integer, PartialToolCall> partialToolCalls = new TreeMap<>();
-        String usageSummary = null;
         StringBuilder nonSseFallback = new StringBuilder();
+        StringBuilder rawSseBody = new StringBuilder();
 
         String line;
         while ((line = reader.readLine()) != null) {
             String trimmed = line.trim();
+            if (!trimmed.isEmpty()) {
+                rawSseBody.append(line).append('\n');
+            }
             if (trimmed.isEmpty() || trimmed.startsWith(":")) {
                 continue;
             }
@@ -224,11 +242,6 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             }
 
             JsonNode chunk = objectMapper.readTree(data);
-            JsonNode usageNode = chunk.get("usage");
-            if (usageNode != null && !usageNode.isNull()) {
-                usageSummary = usageNode.toString();
-            }
-
             JsonNode choices = chunk.path("choices");
             if (!choices.isArray() || choices.isEmpty()) {
                 continue;
@@ -276,16 +289,21 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
 
         if (nonSseFallback.length() > 0 && contentBuf.isEmpty() && reasoningBuf.isEmpty() && partialToolCalls.isEmpty()) {
-            ParsedResult fallback = parseFullJsonResponse(nonSseFallback.toString());
+            String rawFallback = nonSseFallback.toString();
+            ParsedResult fallback = parseFullJsonResponse(rawFallback);
             emitNonStreamTokens(fallback, listener);
-            return fallback;
+            return new StreamOutcome(fallback, rawFallback, true);
         }
 
         List<ToolCall> completedCalls = new ArrayList<>(partialToolCalls.size());
         for (PartialToolCall acc : partialToolCalls.values()) {
             completedCalls.add(new ToolCall(acc.id, acc.name, parseArguments(acc.arguments.toString())));
         }
-        return new ParsedResult(reasoningBuf.toString(), contentBuf.toString(), completedCalls, usageSummary);
+        return new StreamOutcome(
+            new ParsedResult(reasoningBuf.toString(), contentBuf.toString(), completedCalls),
+            rawSseBody.toString(),
+            false
+        );
     }
 
     private static void emitNonStreamTokens(ParsedResult parsed, LlmStreamListener listener) {
@@ -404,14 +422,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             String reasoning = textOrNull(messageNode.get("reasoning_content"));
             List<ToolCall> toolCalls = parseToolCalls(messageNode.get("tool_calls"));
 
-            JsonNode usageNode = root.get("usage");
-            String usageSummary = (usageNode != null && !usageNode.isNull()) ? usageNode.toString() : null;
-
             return new ParsedResult(
                 reasoning == null ? "" : reasoning,
                 content == null ? "" : content,
-                toolCalls,
-                usageSummary
+                toolCalls
             );
         } catch (JsonProcessingException e) {
             throw new LlmException("Failed to parse LLM JSON response: " + e.getMessage(), e);
@@ -447,55 +461,155 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     }
 
     /**
-     * 精简记录请求参数：展示模型、温度、流式开关、消息数组及可用工具名列表，避免重复打印工具 Schema。
+     * 格式化输出原生 HTTP 请求（方法、URL、真实请求头[Authorization 脱敏]、原始请求 JSON 体）。
      */
-    private void logRequestSummary(
-        String endpoint,
-        boolean stream,
-        List<Message> messages,
-        Collection<Tool> availableTools
-    ) {
-        List<String> toolNames = availableTools == null
-            ? List.of()
-            : availableTools.stream().map(Tool::name).toList();
-        try {
-            ArrayNode msgArray = objectMapper.createArrayNode();
-            for (Message msg : messages) {
-                msgArray.add(serializeMessage(msg));
-            }
-            logger.info(
-                "LLM_REQUEST",
-                "endpoint=" + endpoint
-                    + " | model=" + config.model()
-                    + " | temperature=" + config.temperature()
-                    + " | stream=" + stream
-                    + " | tools=" + toolNames
-                    + "\nmessages=" + objectMapper.writeValueAsString(msgArray)
-            );
-        } catch (JsonProcessingException e) {
-            logger.info("LLM_REQUEST", "endpoint=" + endpoint + " | model=" + config.model() + " | messagesCount=" + messages.size());
+    private void logRawRequest(HttpRequest request, String requestJson) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("URL    : ").append(request.method()).append(' ').append(request.uri());
+        String headersBlock = formatHeaders(request.headers(), true);
+        if (!headersBlock.isEmpty()) {
+            sb.append("\nHeaders:\n").append(headersBlock);
         }
+        sb.append("\nBody   :\n").append(indentLines(tryPrettyJson(requestJson), "  "));
+        logger.info("LLM_REQUEST", sb.toString());
     }
 
     /**
-     * 精简记录模型核心响应字段（思考文本、正文、工具调用及 Token 用量），方便学习对比每轮决策。
+     * 格式化输出原生 HTTP 响应（状态码、耗时、真实响应头、原始响应体或原生 SSE 数据流）。
      */
-    private void logResponseSummary(int statusCode, long elapsedMs, ParsedResult parsed) {
+    private void logRawResponse(
+        int statusCode,
+        long elapsedMs,
+        HttpHeaders headers,
+        String rawBody,
+        boolean prettyJsonBody
+    ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("status=").append(statusCode).append(" | elapsedMs=").append(elapsedMs);
-        if (!parsed.reasoning().isBlank()) {
-            sb.append("\nreasoning=").append(parsed.reasoning());
+        sb.append("Status : HTTP ").append(statusCode).append(" (").append(elapsedMs).append(" ms)");
+        String headersBlock = formatHeaders(headers, false);
+        if (!headersBlock.isEmpty()) {
+            sb.append("\nHeaders:\n").append(headersBlock);
         }
-        if (!parsed.content().isBlank()) {
-            sb.append("\ncontent=").append(parsed.content());
-        }
-        if (!parsed.toolCalls().isEmpty()) {
-            sb.append("\ntoolCalls=").append(parsed.toolCalls());
-        }
-        if (parsed.usageSummary() != null) {
-            sb.append("\nusage=").append(parsed.usageSummary());
-        }
+        String bodyText = (rawBody == null || rawBody.isBlank())
+            ? "<empty>"
+            : (prettyJsonBody ? tryPrettyJson(rawBody) : rawBody.stripTrailing());
+        sb.append("\nBody   :\n").append(indentLines(bodyText, "  "));
         logger.info("LLM_RESPONSE", sb.toString());
+    }
+
+    private String formatHttpError(
+        String endpoint,
+        int statusCode,
+        long elapsedMs,
+        HttpHeaders headers,
+        String body
+    ) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("URL    : POST ").append(endpoint)
+            .append("\nStatus : HTTP ").append(statusCode).append(" (").append(elapsedMs).append(" ms)");
+        String headersBlock = formatHeaders(headers, false);
+        if (!headersBlock.isEmpty()) {
+            sb.append("\nHeaders:\n").append(headersBlock);
+        }
+        if (body != null && !body.isBlank()) {
+            sb.append("\nBody   :\n").append(indentLines(tryPrettyJson(body), "  "));
+        }
+        return sb.toString();
+    }
+
+    private static String formatNetworkError(String endpoint, long elapsedMs, String error) {
+        return "URL     : POST " + endpoint
+            + "\nElapsed : " + elapsedMs + " ms"
+            + "\nError   : " + error;
+    }
+
+    private static String formatHeaders(HttpHeaders headers, boolean maskAuth) {
+        if (headers == null || headers.map().isEmpty()) {
+            return "";
+        }
+        Map<String, List<String>> sorted = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map.Entry<String, List<String>> entry : headers.map().entrySet()) {
+            String key = entry.getKey();
+            if (key != null && !key.startsWith(":")) {
+                sorted.put(key, entry.getValue());
+            }
+        }
+        if (sorted.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, List<String>> entry : sorted.entrySet()) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            String key = entry.getKey();
+            String value = String.join(", ", entry.getValue());
+            if (maskAuth && "Authorization".equalsIgnoreCase(key)) {
+                value = maskAuthorizationHeader(value);
+            }
+            sb.append("  ").append(key).append(": ").append(value);
+        }
+        return sb.toString();
+    }
+
+    private String tryPrettyJson(String raw) {
+        try {
+            JsonNode node = objectMapper.readTree(raw);
+            return prettyWriter.writeValueAsString(node);
+        } catch (JsonProcessingException e) {
+            return raw.stripTrailing();
+        }
+    }
+
+    private static String indentLines(String text, String indent) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String normalized = text.replace("\r\n", "\n");
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder sb = new StringBuilder(normalized.length() + lines.length * indent.length());
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                sb.append('\n');
+            }
+            if (!lines[i].isEmpty()) {
+                sb.append(indent).append(lines[i]);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String maskAuthorizationHeader(String headerValue) {
+        if (headerValue == null || headerValue.isBlank()) {
+            return "<empty>";
+        }
+        String trimmed = headerValue.trim();
+        if (trimmed.regionMatches(true, 0, "Bearer ", 0, "Bearer ".length())) {
+            String token = trimmed.substring("Bearer ".length()).trim();
+            return "Bearer " + maskApiKey(token);
+        }
+        return maskApiKey(trimmed);
+    }
+
+    static String maskApiKey(String apiKey) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return "<empty>";
+        }
+        String trimmed = apiKey.trim();
+        if (trimmed.length() <= 8) {
+            return "****";
+        }
+        return trimmed.substring(0, 3) + "****" + trimmed.substring(trimmed.length() - 4);
+    }
+
+    private static ObjectWriter createPrettyWriter(ObjectMapper mapper) {
+        Separators separators = Separators.createDefaultInstance()
+            .withObjectFieldValueSpacing(Separators.Spacing.AFTER);
+        DefaultPrettyPrinter printer = new DefaultPrettyPrinter().withSeparators(separators);
+        DefaultPrettyPrinter.Indenter indenter = new DefaultIndenter("  ", "\n");
+        printer.indentArraysWith(indenter);
+        printer.indentObjectsWith(indenter);
+        return mapper.writer(printer);
     }
 
     private static String readAll(BufferedReader reader) throws IOException {
@@ -533,14 +647,20 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         final StringBuilder arguments = new StringBuilder();
     }
 
+    private record StreamOutcome(
+        ParsedResult parsed,
+        String rawBody,
+        boolean isJsonBody
+    ) {
+    }
+
     /**
-     * 内部聚合解析结果，分离 reasoning、content 与 usage，既便于构建 LlmResponse 也便于精简日志。
+     * 内部聚合解析结果。
      */
     private record ParsedResult(
         String reasoning,
         String content,
-        List<ToolCall> toolCalls,
-        String usageSummary
+        List<ToolCall> toolCalls
     ) {
         LlmResponse toLlmResponse() {
             String thoughtOrAnswer = !content.isBlank() ? content : reasoning;
