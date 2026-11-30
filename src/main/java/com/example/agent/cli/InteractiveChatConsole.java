@@ -7,6 +7,7 @@ import com.example.agent.log.AgentLogger;
 import com.example.agent.memory.Memory;
 import com.example.agent.model.AgentResult;
 import com.example.agent.model.Message;
+import com.example.agent.model.TerminationReason;
 import com.example.agent.model.ToolCall;
 import com.example.agent.tool.Tool;
 import java.io.BufferedReader;
@@ -147,7 +148,11 @@ public class InteractiveChatConsole {
 
             logger.info("AGENT_OUTPUT", formatAgentOutputLog(result, elapsedMs));
             if (!result.success()) {
-                out.println("[提示] 本轮未能在最大步数内收敛，可尝试换个问法或输入 /reset 清空上下文。");
+                if (result.reason() == TerminationReason.LOOP_DETECTED) {
+                    out.println("[提示] 检测到模型反复调用相同工具（疑似死循环），已中断。可换个问法或输入 /reset 清空上下文。");
+                } else {
+                    out.println("[提示] 本轮达到最大步数仍未收敛（任务可能较复杂）。可换个问法或输入 /reset 清空上下文。");
+                }
             }
         } catch (LlmException e) {
             logger.error("AGENT_ERROR", "LlmException: " + e.getMessage());
@@ -164,7 +169,7 @@ public class InteractiveChatConsole {
     private static String formatAgentOutputLog(AgentResult result, long elapsedMs) {
         String answer = result.finalAnswer() == null ? "" : result.finalAnswer().replace("\r\n", "\n").stripTrailing();
         StringBuilder sb = new StringBuilder();
-        sb.append("Status : ").append(result.success() ? "SUCCESS" : "ABORTED")
+        sb.append("Status : ").append(result.success() ? "SUCCESS" : "ABORTED(" + result.reason() + ")")
             .append(" (steps=").append(result.stepsUsed())
             .append(", elapsed=").append(elapsedMs).append(" ms)")
             .append("\nAnswer : ");

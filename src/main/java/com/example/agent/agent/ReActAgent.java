@@ -6,6 +6,7 @@ import com.example.agent.log.AgentLogger;
 import com.example.agent.memory.Memory;
 import com.example.agent.model.AgentResult;
 import com.example.agent.model.Message;
+import com.example.agent.model.TerminationReason;
 import com.example.agent.model.ToolCall;
 import com.example.agent.tool.Tool;
 import com.example.agent.tool.ToolRegistry;
@@ -25,6 +26,9 @@ public class ReActAgent {
     private final ToolRegistry toolRegistry;
     private final AgentConfig config;
     private final AgentLogger logger;
+
+    /** 连续重复调用同一工具（相同入参）的最大容忍次数，超过即判定为死循环 */
+    private static final int MAX_REPEATED_CALLS = 3;
 
     /**
      * 构建不启用文件日志的 ReAct Agent 实例。
@@ -109,6 +113,7 @@ public class ReActAgent {
         AgentStreamListener safeListener = listener == null ? AgentStreamListener.noop() : listener;
 
         memory.add(Message.user(userQuery));
+        LoopGuard loopGuard = new LoopGuard(MAX_REPEATED_CALLS);
 
         for (int step = 1; step <= config.maxSteps(); step++) {
             List<Message> contextSnapshot = memory.snapshot();
@@ -128,11 +133,18 @@ public class ReActAgent {
 
             // 2. Exit Check: 无工具调用表示模型已完成推理并给出最终答案
             if (!response.hasToolCalls()) {
-                return new AgentResult(true, response.thoughtOrAnswer(), step, memory.snapshot());
+                return new AgentResult(response.thoughtOrAnswer(), step, TerminationReason.CONVERGED, memory.snapshot());
             }
 
             // 3. Act & Observe: 执行工具，并格式化记录「工具入参 -> 观察结果」
             for (ToolCall call : response.toolCalls()) {
+                // 3.1 原地打转检测：连续重复调用同一工具（相同入参）即判定为死循环
+                if (loopGuard.isStuck(call)) {
+                    String abortAnswer = "Detected repeated call to tool '" + call.name()
+                        + "' (" + MAX_REPEATED_CALLS + " consecutive times) — likely an infinite loop.";
+                    logger.warn("REACT_LOOP_DETECTED", "stepsUsed=" + step + " | " + abortAnswer);
+                    return new AgentResult(abortAnswer, step, TerminationReason.LOOP_DETECTED, memory.snapshot());
+                }
                 safeListener.onToolStart(step, call);
                 long toolStartNanos = System.nanoTime();
                 String observation = toolRegistry.executeSafely(call.name(), call.arguments());
@@ -147,7 +159,7 @@ public class ReActAgent {
         // 4. Guardrail: 达到最大步数上限强制熔断
         String abortAnswer = "Reached max steps (" + config.maxSteps() + ") without a final answer.";
         logger.warn("REACT_MAX_STEPS", "stepsUsed=" + config.maxSteps() + " | " + abortAnswer);
-        return new AgentResult(false, abortAnswer, config.maxSteps(), memory.snapshot());
+        return new AgentResult(abortAnswer, config.maxSteps(), TerminationReason.MAX_STEPS, memory.snapshot());
     }
 
     /**
