@@ -9,3 +9,6 @@
 target/
 .idea/
 *.iml
+
+# CodeGraph 本地索引（由 codegraph init 生成，不应提交）
+.codegraph/

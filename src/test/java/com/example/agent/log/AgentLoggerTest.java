@@ -5,7 +5,7 @@ import com.example.agent.agent.ReActAgent;
 import com.example.agent.cli.InteractiveChatConsole;
 import com.example.agent.llm.LlmConfig;
 import com.example.agent.llm.OpenAiCompatibleLlmClient;
-import com.example.agent.tool.BuiltinTools;
+import com.example.agent.tool.ToolRegistry;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link AgentLogger} 追加写入、UTF-8 编码、ReAct 执行过程与原生 HTTP 请求响应格式化日志集成测试。
+ * {@link AgentLogger} 追加写入、UTF-8 编码、ReAct 执行过程与 LLM 调用输入/输出日志集成测试。
  */
 class AgentLoggerTest {
 
@@ -110,7 +110,7 @@ class AgentLoggerTest {
                 false
             );
             OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(config, logger);
-            ReActAgent agent = new ReActAgent(client, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults(), logger);
+            ReActAgent agent = new ReActAgent(client, ToolRegistry.scan("com.example.agent.tool.builtin"), AgentConfig.defaults(), logger);
 
             String input = "/help\n6 乘以 7 等于多少？\n/exit\n";
             ByteArrayInputStream in = new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));
@@ -135,22 +135,15 @@ class AgentLoggerTest {
         assertTrue(logContent.contains("Status : SUCCESS (steps=2"));
         assertTrue(logContent.contains("Answer : 6 乘以 7 等于 42。"));
 
-        // 2. 格式化输出原生 HTTP 请求与原生 HTTP 响应（包含完整请求体与完整响应体）
+        // 2. 精简的 LLM 调用输入/输出日志（完整消息与工具调用，不含 HTTP 请求头噪声）
         assertTrue(logContent.contains("[LLM_REQUEST]"));
-        assertTrue(logContent.contains("URL    : POST http://127.0.0.1:"));
-        assertTrue(logContent.contains("Authorization: Bearer sk-****2345"));
-        assertTrue(logContent.contains("\"model\": \"deepseek-flash\""));
-        assertTrue(logContent.contains("\"temperature\": 0.2"));
-        assertTrue(logContent.contains("\"stream\": false"));
-        assertTrue(logContent.contains("\"tools\": ["));
-        assertTrue(logContent.contains("\"tool_choice\": \"auto\""));
+        assertTrue(logContent.contains("Model   : deepseek-flash (stream=false)"));
+        assertTrue(logContent.contains("[user] 6 乘以 7 等于多少？"));
         assertTrue(logContent.contains("[LLM_RESPONSE]"));
-        assertTrue(logContent.contains("Status : HTTP 200"));
-        assertTrue(logContent.contains("x-request-id: req-raw-1"));
-        assertTrue(logContent.contains("\"object\": \"chat.completion\""));
-        assertTrue(logContent.contains("\"system_fingerprint\": \"fp_raw_001\""));
-        assertTrue(logContent.contains("\"finish_reason\": \"tool_calls\""));
-        assertTrue(logContent.contains("\"total_tokens\": 145"));
+        assertTrue(logContent.contains("Content : 6 乘以 7 等于 42。"));
+        assertTrue(logContent.contains("multiply(a=6, b=7)"));
+        assertFalse(logContent.contains("Authorization"));
+        assertFalse(logContent.contains("Headers:"));
 
         // 3. 去除干扰噪声日志
         assertFalse(logContent.contains("SESSION_START"));
@@ -205,7 +198,7 @@ class AgentLoggerTest {
                     true
                 );
                 OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(config, secondRun);
-                ReActAgent agent = new ReActAgent(client, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults(), secondRun);
+                ReActAgent agent = new ReActAgent(client, ToolRegistry.scan("com.example.agent.tool.builtin"), AgentConfig.defaults(), secondRun);
 
                 ByteArrayInputStream in = new ByteArrayInputStream("打个招呼\n/exit\n".getBytes(StandardCharsets.UTF_8));
                 PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
@@ -219,11 +212,11 @@ class AgentLoggerTest {
         assertTrue(content.contains("第一次运行记录"));
         assertTrue(content.contains("[USER_INPUT] 打个招呼"));
         assertTrue(content.contains("mode=stream"));
-        assertTrue(content.contains("Accept: text/event-stream"));
-        assertTrue(content.contains("\"stream\": true"));
-        assertTrue(content.contains("content-type: text/event-stream; charset=UTF-8"));
+        assertTrue(content.contains("[LLM_STREAM]"));
         assertTrue(content.contains("data: {\"id\":\"chatcmpl-sse\",\"model\":\"deepseek-flash\""));
         assertTrue(content.contains("data: [DONE]"));
+        assertFalse(content.contains("Accept: text/event-stream"));
+        assertFalse(content.contains("content-type:"));
         assertFalse(content.contains("sk-stream-secret-9876"));
     }
 }

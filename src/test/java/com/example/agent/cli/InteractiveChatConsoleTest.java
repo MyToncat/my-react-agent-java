@@ -8,7 +8,7 @@ import com.example.agent.llm.LlmResponse;
 import com.example.agent.llm.LlmStreamListener;
 import com.example.agent.model.Message;
 import com.example.agent.model.ToolCall;
-import com.example.agent.tool.BuiltinTools;
+import com.example.agent.tool.ToolRegistry;
 import com.example.agent.tool.Tool;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -84,7 +84,7 @@ class InteractiveChatConsoleTest {
 
         ReActAgent agent = new ReActAgent(
             testStub,
-            BuiltinTools.createDefaultRegistry(),
+            ToolRegistry.scan("com.example.agent.tool.builtin"),
             AgentConfig.defaults()
         );
 
@@ -141,7 +141,7 @@ class InteractiveChatConsoleTest {
             return new LlmResponse("收到：" + lastContent, List.of());
         };
 
-        ReActAgent agent = new ReActAgent(statefulClient, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults());
+        ReActAgent agent = new ReActAgent(statefulClient, ToolRegistry.scan("com.example.agent.tool.builtin"), AgentConfig.defaults());
         String input = "你好\n触发异常\n我上一句问了什么\n/reset\n我上一句问了什么\nquit\n";
 
         ByteArrayInputStream in = new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));

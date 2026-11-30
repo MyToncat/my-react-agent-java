@@ -8,7 +8,6 @@ import com.example.agent.llm.LlmClient;
 import com.example.agent.llm.LlmConfig;
 import com.example.agent.llm.OpenAiCompatibleLlmClient;
 import com.example.agent.log.AgentLogger;
-import com.example.agent.tool.BuiltinTools;
 import com.example.agent.tool.ToolRegistry;
 import java.io.PrintStream;
 import java.nio.charset.Charset;
@@ -57,7 +56,7 @@ public class Main {
             out.printf("[LLM] 已接入真实模型 endpoint=%s, model=%s, stream=%s (%s)%n",
                 config.chatCompletionsEndpoint(), config.model(), config.stream(), sourceNote);
 
-            ToolRegistry registry = BuiltinTools.createDefaultRegistry();
+            ToolRegistry registry = ToolRegistry.scan("com.example.agent.tool.builtin");
             LlmClient llmClient = new OpenAiCompatibleLlmClient(config, logger);
             ReActAgent agent = new ReActAgent(llmClient, registry, AgentConfig.defaults(), logger);
 

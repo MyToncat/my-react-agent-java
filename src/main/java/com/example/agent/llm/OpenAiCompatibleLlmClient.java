@@ -6,12 +6,8 @@ import com.example.agent.model.ToolCall;
 import com.example.agent.tool.Tool;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.core.util.DefaultIndenter;
-import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
-import com.fasterxml.jackson.core.util.Separators;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedReader;
@@ -20,7 +16,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * 基于 JDK {@link HttpClient} 与 Jackson 实现的 OpenAI Chat Completions 兼容客户端。
@@ -38,8 +34,8 @@ import java.util.TreeMap;
  *   <li>同步模式（{@link #chat}）：发送 {@code stream=false}，解析完整响应；</li>
  *   <li>流式模式（{@link #chatStream}）：发送 {@code stream=true}，逐行读取 SSE 分片并实时触发
  *       {@link LlmStreamListener}，同时在内部聚合增量 {@code tool_calls} 与最终文本；</li>
- *   <li>网络日志：格式化记录完整的原生 HTTP 请求（URL、请求头、原始请求 JSON 体）与原生 HTTP 响应
- *       （状态码、响应头、原始响应体/SSE 数据流），并对 Authorization 头严格脱敏。</li>
+ *   <li>调用日志：记录每次 LLM 调用的输入（完整消息与工具清单）与输出（思考/正文与工具调用），
+ *       流式模式额外记录原生 SSE 数据流，便于跟踪推理-行动流程。</li>
  * </ul>
  * </p>
  */
@@ -49,7 +45,6 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final LlmConfig config;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
-    private final ObjectWriter prettyWriter;
     private final AgentLogger logger;
 
     /** 构建默认客户端（使用默认 {@link HttpClient} 与 {@link ObjectMapper}，不输出文件日志）。 */
@@ -84,7 +79,6 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
-        this.prettyWriter = createPrettyWriter(this.objectMapper);
         this.logger = logger == null ? AgentLogger.noop() : logger;
     }
 
@@ -96,7 +90,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         String endpoint = config.chatCompletionsEndpoint();
         String requestJson = buildRequestBody(messages, availableTools, false);
         HttpRequest request = buildHttpRequest(endpoint, requestJson, false);
-        logRawRequest(request, requestJson);
+        logLlmRequest(messages, availableTools, false);
 
         long startNanos = System.nanoTime();
         HttpResponse<String> response;
@@ -117,7 +111,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             logger.error(
                 "LLM_ERROR",
-                formatHttpError(endpoint, response.statusCode(), elapsedMs, response.headers(), response.body())
+                formatHttpError(endpoint, response.statusCode(), elapsedMs, response.body())
             );
             throw new LlmException(
                 "LLM API returned HTTP " + response.statusCode() + ": " + response.body(),
@@ -126,8 +120,8 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             );
         }
 
-        logRawResponse(response.statusCode(), elapsedMs, response.headers(), response.body(), true);
         ParsedResult parsed = parseFullJsonResponse(response.body());
+        logLlmResponse(parsed, elapsedMs);
         return parsed.toLlmResponse();
     }
 
@@ -149,7 +143,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         String endpoint = config.chatCompletionsEndpoint();
         String requestJson = buildRequestBody(messages, availableTools, true);
         HttpRequest request = buildHttpRequest(endpoint, requestJson, true);
-        logRawRequest(request, requestJson);
+        logLlmRequest(messages, availableTools, true);
 
         long startNanos = System.nanoTime();
         HttpResponse<InputStream> response;
@@ -174,7 +168,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 long elapsedMs = elapsedMs(startNanos);
                 logger.error(
                     "LLM_ERROR",
-                    formatHttpError(endpoint, response.statusCode(), elapsedMs, response.headers(), errorBody)
+                    formatHttpError(endpoint, response.statusCode(), elapsedMs, errorBody)
                 );
                 throw new LlmException(
                     "LLM API returned HTTP " + response.statusCode() + ": " + errorBody,
@@ -186,7 +180,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             String contentType = response.headers().firstValue("Content-Type").orElse("");
             StreamOutcome outcome = readStreamOrFallbackJson(reader, contentType, listener);
             long elapsedMs = elapsedMs(startNanos);
-            logRawResponse(response.statusCode(), elapsedMs, response.headers(), outcome.rawBody(), outcome.isJsonBody());
+            logLlmResponse(outcome.parsed(), elapsedMs);
+            if (!outcome.isJsonBody()) {
+                logLlmStreamData(outcome.rawBody());
+            }
             return outcome.parsed().toLlmResponse();
         } catch (IOException e) {
             long elapsedMs = elapsedMs(startNanos);
@@ -498,63 +495,85 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     }
 
     /**
-     * 格式化输出原生 HTTP 请求（方法、URL、真实请求头[Authorization 脱敏]、原始请求 JSON 体）。
+     * 记录一次 LLM 调用的输入：模型、上下文消息（角色 + 完整内容 + 工具调用）与可用工具清单。
      */
-    private void logRawRequest(HttpRequest request, String requestJson) {
+    private void logLlmRequest(List<Message> messages, Collection<Tool> availableTools, boolean stream) {
         StringBuilder sb = new StringBuilder();
-        sb.append("URL    : ").append(request.method()).append(' ').append(request.uri());
-        String headersBlock = formatHeaders(request.headers(), true);
-        if (!headersBlock.isEmpty()) {
-            sb.append("\nHeaders:\n").append(headersBlock);
+        sb.append("Model   : ").append(config.model()).append(" (stream=").append(stream).append(')');
+        sb.append("\nMessages: ").append(messages.size());
+        for (Message msg : messages) {
+            sb.append("\n  [").append(msg.role().name().toLowerCase()).append("] ");
+            if (msg.role() == Message.Role.TOOL && msg.toolCallId() != null) {
+                sb.append("(id=").append(msg.toolCallId()).append(") ");
+            }
+            sb.append(msg.content() == null ? "" : msg.content());
+            if (msg.role() == Message.Role.ASSISTANT && !msg.toolCalls().isEmpty()) {
+                sb.append("\n      toolCalls: ")
+                    .append(msg.toolCalls().stream()
+                        .map(this::formatToolCallCompact)
+                        .collect(Collectors.joining(", ")));
+            }
         }
-        sb.append("\nBody   :\n").append(indentLines(tryPrettyJson(requestJson), "  "));
+        if (availableTools != null && !availableTools.isEmpty()) {
+            sb.append("\nTools   : ")
+                .append(availableTools.stream().map(Tool::name).sorted().collect(Collectors.joining(", ")));
+        }
         logger.info("LLM_REQUEST", sb.toString());
     }
 
     /**
-     * 格式化输出原生 HTTP 响应（状态码、耗时、真实响应头、原始响应体或原生 SSE 数据流）。
+     * 记录一次 LLM 调用的输出：模型返回的思考/正文与工具调用请求（完整内容）。
      */
-    private void logRawResponse(
-        int statusCode,
-        long elapsedMs,
-        HttpHeaders headers,
-        String rawBody,
-        boolean prettyJsonBody
-    ) {
+    private void logLlmResponse(ParsedResult parsed, long elapsedMs) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Status : HTTP ").append(statusCode).append(" (").append(elapsedMs).append(" ms)");
-        String headersBlock = formatHeaders(headers, false);
-        if (!headersBlock.isEmpty()) {
-            sb.append("\nHeaders:\n").append(headersBlock);
+        sb.append("Model   : ").append(config.model()).append(" (").append(elapsedMs).append(" ms)");
+        if (!parsed.reasoning().isEmpty()) {
+            sb.append("\nReason  : ").append(parsed.reasoning());
         }
-        String bodyText = (rawBody == null || rawBody.isBlank())
-            ? "<empty>"
-            : (prettyJsonBody ? tryPrettyJson(rawBody) : rawBody.stripTrailing());
-        sb.append("\nBody   :\n").append(indentLines(bodyText, "  "));
+        if (!parsed.content().isEmpty()) {
+            sb.append("\nContent : ").append(parsed.content());
+        }
+        if (!parsed.toolCalls().isEmpty()) {
+            sb.append("\nToolCalls:");
+            for (ToolCall call : parsed.toolCalls()) {
+                sb.append("\n  - ").append(formatToolCallCompact(call));
+            }
+        }
         logger.info("LLM_RESPONSE", sb.toString());
     }
 
     /**
-     * 格式化非 2xx HTTP 错误响应日志（包含端点、状态码、耗时、响应头与原始响应体）。
+     * 记录流式模式下收到的原生 SSE 数据流（逐条 {@code data: ...} 增量），便于观察流式输出。
      */
-    private String formatHttpError(
-        String endpoint,
-        int statusCode,
-        long elapsedMs,
-        HttpHeaders headers,
-        String body
-    ) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("URL    : POST ").append(endpoint)
-            .append("\nStatus : HTTP ").append(statusCode).append(" (").append(elapsedMs).append(" ms)");
-        String headersBlock = formatHeaders(headers, false);
-        if (!headersBlock.isEmpty()) {
-            sb.append("\nHeaders:\n").append(headersBlock);
+    private void logLlmStreamData(String rawSseBody) {
+        if (rawSseBody == null || rawSseBody.isBlank()) {
+            return;
         }
-        if (body != null && !body.isBlank()) {
-            sb.append("\nBody   :\n").append(indentLines(tryPrettyJson(body), "  "));
+        logger.info("LLM_STREAM", rawSseBody.stripTrailing());
+    }
+
+    /**
+     * 将单次工具调用格式化为紧凑文本，例如 {@code multiply(a=6, b=7)}。
+     */
+    private String formatToolCallCompact(ToolCall call) {
+        String name = call.name() == null ? "<unknown>" : call.name();
+        if (call.arguments() == null || call.arguments().isEmpty()) {
+            return name + "()";
         }
-        return sb.toString();
+        String args = call.arguments().entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .map(e -> e.getKey() + "=" + e.getValue())
+            .collect(Collectors.joining(", "));
+        return name + "(" + args + ")";
+    }
+
+    /**
+     * 格式化非 2xx HTTP 错误响应日志（端点、状态码、耗时与错误响应体）。
+     */
+    private static String formatHttpError(String endpoint, int statusCode, long elapsedMs, String body) {
+        return "URL    : POST " + endpoint
+            + "\nStatus : HTTP " + statusCode + " (" + elapsedMs + " ms)"
+            + (body == null || body.isBlank() ? "" : "\nBody   : " + body);
     }
 
     /**
@@ -564,114 +583,6 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return "URL     : POST " + endpoint
             + "\nElapsed : " + elapsedMs + " ms"
             + "\nError   : " + error;
-    }
-
-    /**
-     * 将 HTTP 请求头或响应头按名称大小写不敏感排序并缩进格式化。
-     * <p>自动忽略 HTTP/2 伪头（以 {@code :} 开头），并在 {@code maskAuth=true} 时对 Authorization 头脱敏。</p>
-     */
-    private static String formatHeaders(HttpHeaders headers, boolean maskAuth) {
-        if (headers == null || headers.map().isEmpty()) {
-            return "";
-        }
-        Map<String, List<String>> sorted = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (Map.Entry<String, List<String>> entry : headers.map().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && !key.startsWith(":")) {
-                sorted.put(key, entry.getValue());
-            }
-        }
-        if (sorted.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, List<String>> entry : sorted.entrySet()) {
-            if (sb.length() > 0) {
-                sb.append('\n');
-            }
-            String key = entry.getKey();
-            String value = String.join(", ", entry.getValue());
-            if (maskAuth && "Authorization".equalsIgnoreCase(key)) {
-                value = maskAuthorizationHeader(value);
-            }
-            sb.append("  ").append(key).append(": ").append(value);
-        }
-        return sb.toString();
-    }
-
-    /**
-     * 尝试将原始字符串美化为多行缩进 JSON；若非合法 JSON 则原样去除尾随空白返回。
-     */
-    private String tryPrettyJson(String raw) {
-        try {
-            JsonNode node = objectMapper.readTree(raw);
-            return prettyWriter.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
-            return raw.stripTrailing();
-        }
-    }
-
-    /**
-     * 为多行文本的每一非空行统一添加前缀缩进（规范化 CRLF 为 LF）。
-     */
-    private static String indentLines(String text, String indent) {
-        if (text == null || text.isEmpty()) {
-            return "";
-        }
-        String normalized = text.replace("\r\n", "\n");
-        String[] lines = normalized.split("\n", -1);
-        StringBuilder sb = new StringBuilder(normalized.length() + lines.length * indent.length());
-        for (int i = 0; i < lines.length; i++) {
-            if (i > 0) {
-                sb.append('\n');
-            }
-            if (!lines[i].isEmpty()) {
-                sb.append(indent).append(lines[i]);
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * 对 {@code Authorization} 请求头（如 {@code Bearer sk-xxxx}）中的密钥部分做脱敏掩码处理。
-     */
-    private static String maskAuthorizationHeader(String headerValue) {
-        if (headerValue == null || headerValue.isBlank()) {
-            return "<empty>";
-        }
-        String trimmed = headerValue.trim();
-        if (trimmed.regionMatches(true, 0, "Bearer ", 0, "Bearer ".length())) {
-            String token = trimmed.substring("Bearer ".length()).trim();
-            return "Bearer " + maskApiKey(token);
-        }
-        return maskApiKey(trimmed);
-    }
-
-    /**
-     * 对明文 API Key 进行脱敏：长度大于 8 时仅保留前 3 位与后 4 位，其余统一替换为 {@code ****}。
-     */
-    static String maskApiKey(String apiKey) {
-        if (apiKey == null || apiKey.isBlank()) {
-            return "<empty>";
-        }
-        String trimmed = apiKey.trim();
-        if (trimmed.length() <= 8) {
-            return "****";
-        }
-        return trimmed.substring(0, 3) + "****" + trimmed.substring(trimmed.length() - 4);
-    }
-
-    /**
-     * 构造日志专用的紧凑美观 JSON 输出器（2 空格缩进、LF 换行、冒号仅右侧留空）。
-     */
-    private static ObjectWriter createPrettyWriter(ObjectMapper mapper) {
-        Separators separators = Separators.createDefaultInstance()
-            .withObjectFieldValueSpacing(Separators.Spacing.AFTER);
-        DefaultPrettyPrinter printer = new DefaultPrettyPrinter().withSeparators(separators);
-        DefaultPrettyPrinter.Indenter indenter = new DefaultIndenter("  ", "\n");
-        printer.indentArraysWith(indenter);
-        printer.indentObjectsWith(indenter);
-        return mapper.writer(printer);
     }
 
     /** 读取字符流全部内容并保留逐行换行结构 */

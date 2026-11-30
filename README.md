@@ -80,8 +80,9 @@ mvn test
 
 - `[USER_INPUT]`：用户输入内容（每轮以分隔线区分）
 - `[AGENT_STEP]`：当前 ReAct 步数、阶段（`REASON`）、模式（`stream` / `sync`）、上下文消息数与可用工具数
-- `[LLM_REQUEST]`：原生 HTTP 请求方法、URL、请求头（`Authorization` 自动脱敏为 `Bearer sk-****xxxx`）及格式化的完整请求 JSON 体
-- `[LLM_RESPONSE]`：真实 HTTP 状态码、耗时、响应头及原生响应体（同步模式为格式化 JSON，流式模式为原始 SSE 事件流）
+- `[LLM_REQUEST]`：LLM 调用输入——模型名、是否流式、完整上下文消息（角色 + 内容 + 工具调用）及可用工具清单
+- `[LLM_RESPONSE]`：LLM 调用输出——模型返回的思考/正文内容与工具调用请求
+- `[LLM_STREAM]`：流式模式下收到的原生 SSE 数据流（逐条 `data:` 增量）
 - `[TOOL_CALL]`：工具名称、调用 ID、入参、Observation 返回结果及耗时
 - `[AGENT_OUTPUT]`：本轮执行状态、总步数、总耗时与最终答复
 
@@ -114,42 +115,48 @@ src/main/java/com/example/agent
 │   ├── Message.java                   # 对话消息模型（SYSTEM/USER/ASSISTANT/TOOL）
 │   └── ToolCall.java                  # 工具调用请求模型
 └── tool
-    ├── BuiltinTools.java              # 内置工具集（add/subtract/multiply/divide/get_current_time）
+    ├── AgentTool.java                 # @AgentTool 工具注解（声明名称与描述）
+    ├── AbstractTool.java              # 工具基类（自动从注解读取名称/描述）
     ├── Tool.java                      # 自定义工具接口契约
-    └── ToolRegistry.java              # 工具注册中心与异常隔离执行器
+    ├── ToolRegistry.java              # 工具注册中心与异常隔离执行器
+    ├── ToolScanner.java               # 包扫描器（自动发现 @AgentTool 工具）
+    ├── ToolSupport.java               # 工具参数解析与结果格式化助手
+    └── builtin
+        ├── math                       # 内置四则运算工具（add/subtract/multiply/divide）
+        │   ├── BinaryMathTool.java
+        │   ├── AddTool.java
+        │   ├── SubtractTool.java
+        │   ├── MultiplyTool.java
+        │   └── DivideTool.java
+        ├── store                      # 内置商品价格/会员折扣工具（用于多工具调用验证）
+        │   ├── GetProductPriceTool.java
+        │   └── GetMemberDiscountTool.java
+        └── time
+            └── CurrentTimeTool.java   # 内置系统时间工具
 ```
 
 ## 自定义工具扩展
 
-实现 `Tool` 接口并注册到 `ToolRegistry` 即可扩展新能力：
+实现 `Tool` 接口（或继承 `AbstractTool`）并标注 `@AgentTool` 注解，放到 `com.example.agent.tool.builtin`（或任意被扫描的包）下即可**自动注册**，无需手工登记：
 
 ```java
-ToolRegistry registry = BuiltinTools.createDefaultRegistry();
-registry.register(new Tool() {
-    @Override
-    public String name() {
-        return "echo";
-    }
-
-    @Override
-    public String description() {
-        return "Echo back the input text";
-    }
+@AgentTool(name = "echo", description = "Echo back the input text")
+public final class EchoTool extends AbstractTool {
 
     @Override
     public Map<String, Object> parametersSchema() {
         return Map.of(
             "type", "object",
             "properties", Map.of(
-                "text", Map.of("type", "string", "description", "Text to echo")
-            ),
-            "required", List.of("text")
-        );
+                "text", Map.of("type", "string", "description", "Text to echo")),
+            "required", List.of("text"));
     }
 
     @Override
     public String execute(Map<String, Object> arguments) {
-        return String.valueOf(arguments.getOrDefault("text", ""));
+        return ToolSupport.requireString(arguments, "text");
     }
-});
+}
 ```
+
+> 若需注册到自定义包，可在装配处调用 `ToolRegistry.scan("你的包名")`；个别工具也可通过 `registry.register(tool)` 手动注册。

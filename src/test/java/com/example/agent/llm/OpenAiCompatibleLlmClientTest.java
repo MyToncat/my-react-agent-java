@@ -4,7 +4,6 @@ import com.example.agent.agent.AgentConfig;
 import com.example.agent.agent.AgentStreamListener;
 import com.example.agent.agent.ReActAgent;
 import com.example.agent.model.AgentResult;
-import com.example.agent.tool.BuiltinTools;
 import com.example.agent.tool.Tool;
 import com.example.agent.tool.ToolRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -206,7 +205,7 @@ class OpenAiCompatibleLlmClientTest {
 
         LlmConfig config = new LlmConfig(baseUrl, "sk-sse-key", "deepseek-flash", 0.2, Duration.ofSeconds(10), true);
         OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(config);
-        ReActAgent agent = new ReActAgent(client, BuiltinTools.createDefaultRegistry(), AgentConfig.defaults());
+        ReActAgent agent = new ReActAgent(client, ToolRegistry.scan("com.example.agent.tool.builtin"), AgentConfig.defaults());
 
         List<String> reasoningChunks = new ArrayList<>();
         List<String> contentChunks = new ArrayList<>();

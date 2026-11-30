@@ -24,6 +24,33 @@ public class ToolRegistry {
     }
 
     /**
+     * 批量注册工具实例。
+     */
+    public void registerAll(Collection<Tool> tools) {
+        if (tools == null) {
+            return;
+        }
+        for (Tool tool : tools) {
+            register(tool);
+        }
+    }
+
+    /**
+     * 扫描指定包及其子包下所有标注 {@link AgentTool} 的工具类，构建并返回已注册完毕的注册中心。
+     * <p>这是日常使用的推荐入口：新增工具只需在对应包下新建一个带 {@link AgentTool} 注解的类即可，
+     * 无需再手工登记。</p>
+     *
+     * @param basePackages 待扫描的工具包（可多个）
+     */
+    public static ToolRegistry scan(String... basePackages) {
+        ToolRegistry registry = new ToolRegistry();
+        for (String basePackage : basePackages) {
+            registry.registerAll(ToolScanner.scan(basePackage));
+        }
+        return registry;
+    }
+
+    /**
      * 返回当前所有已注册工具的只读视图，用于组装 LLM 请求中的工具列表。
      */
     public Collection<Tool> allTools() {
