@@ -91,6 +91,7 @@ class InteractiveChatConsoleTest {
         String simulatedUserInput = String.join("\n",
             "/help",
             "/tools",
+            "/memory",
             "125 * 8",
             "10 / 0",
             "现在几点了",
@@ -113,6 +114,7 @@ class InteractiveChatConsoleTest {
         String output = outBytes.toString(StandardCharsets.UTF_8);
         assertTrue(output.contains("Java ReAct Agent 自助问答终端"));
         assertTrue(output.contains("multiply"));
+        assertTrue(output.contains("当前上下文记忆状态"));
         assertTrue(output.contains("[思考]"));
         assertTrue(output.contains("[工具#1] 调用 multiply"));
         assertTrue(output.contains("1000"));

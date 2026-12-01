@@ -3,7 +3,10 @@ package com.example.agent.agent;
 import com.example.agent.llm.LlmClient;
 import com.example.agent.llm.LlmResponse;
 import com.example.agent.log.AgentLogger;
+import com.example.agent.memory.LlmSummarizer;
 import com.example.agent.memory.Memory;
+import com.example.agent.memory.Summarizer;
+import com.example.agent.memory.TokenEstimator;
 import com.example.agent.model.AgentResult;
 import com.example.agent.model.Message;
 import com.example.agent.model.TerminationReason;
@@ -26,12 +29,14 @@ public class ReActAgent {
     private final ToolRegistry toolRegistry;
     private final AgentConfig config;
     private final AgentLogger logger;
+    private final Summarizer summarizer;
+    private final TokenEstimator tokenEstimator;
 
     /** 连续重复调用同一工具（相同入参）的最大容忍次数，超过即判定为死循环 */
     private static final int MAX_REPEATED_CALLS = 3;
 
     /**
-     * 构建不启用文件日志的 ReAct Agent 实例。
+     * 构建不启用文件日志的 ReAct Agent 实例（默认使用当前 {@link LlmClient} 执行历史摘要压缩）。
      *
      * @param llmClient    大模型调用客户端
      * @param toolRegistry 工具注册中心
@@ -42,7 +47,7 @@ public class ReActAgent {
     }
 
     /**
-     * 允许注入 {@link AgentLogger}，仅记录关键的工具调用参数、观察结果及熔断异常。
+     * 允许注入 {@link AgentLogger}，仅记录关键的工具调用参数、观察结果、记忆压缩及熔断异常。
      */
     public ReActAgent(
         LlmClient llmClient,
@@ -50,17 +55,53 @@ public class ReActAgent {
         AgentConfig config,
         AgentLogger logger
     ) {
+        this(
+            llmClient,
+            toolRegistry,
+            config,
+            logger,
+            new LlmSummarizer(Objects.requireNonNull(llmClient, "llmClient must not be null"), logger),
+            TokenEstimator.defaultHeuristic()
+        );
+    }
+
+    /**
+     * 全参数构造方法：允许自定义历史摘要压缩器（{@link Summarizer}）与 Token 估算器（{@link TokenEstimator}）。
+     *
+     * @param llmClient      大模型调用客户端
+     * @param toolRegistry   工具注册中心
+     * @param config         Agent 运行护栏与分层记忆配置
+     * @param logger         日志记录器
+     * @param summarizer     历史摘要压缩器（传 {@code null} 则禁用摘要压缩，仅保留滑动窗口裁剪）
+     * @param tokenEstimator Token 估算器（传 {@code null} 时使用默认启发式估算）
+     */
+    public ReActAgent(
+        LlmClient llmClient,
+        ToolRegistry toolRegistry,
+        AgentConfig config,
+        AgentLogger logger,
+        Summarizer summarizer,
+        TokenEstimator tokenEstimator
+    ) {
         this.llmClient = Objects.requireNonNull(llmClient, "llmClient must not be null");
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry must not be null");
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.logger = logger == null ? AgentLogger.noop() : logger;
+        this.summarizer = summarizer;
+        this.tokenEstimator = tokenEstimator == null ? TokenEstimator.defaultHeuristic() : tokenEstimator;
     }
 
     /**
-     * 创建一个与当前 Agent 配置匹配的全新会话记忆，用于多轮连续问答。
+     * 创建一个与当前 Agent 分层记忆配置匹配的新会话记忆（含工具截断、摘要压缩与滑动窗口）。
      */
     public Memory newMemory() {
-        return new Memory(config.systemPrompt(), config.maxMemoryMessages());
+        return new Memory(
+            config.systemPrompt(),
+            config.memoryConfig(),
+            summarizer,
+            tokenEstimator,
+            logger
+        );
     }
 
     /**
@@ -120,9 +161,9 @@ public class ReActAgent {
             Collection<Tool> availableTools = toolRegistry.allTools();
             logger.info(
                 "AGENT_STEP",
-                String.format("Step %d/%d | phase=REASON | mode=%s | messages=%d | tools=%d",
+                String.format("Step %d/%d | phase=REASON | mode=%s | messages=%d | estTokens=%d | tools=%d",
                     step, config.maxSteps(), streaming ? "stream" : "sync",
-                    contextSnapshot.size(), availableTools.size())
+                    contextSnapshot.size(), memory.estimateTokens(), availableTools.size())
             );
 
             // 1. Reason: 根据模式选择流式或同步请求大模型

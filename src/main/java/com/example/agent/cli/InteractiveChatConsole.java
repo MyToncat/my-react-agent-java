@@ -197,14 +197,31 @@ public class InteractiveChatConsole {
     private AgentResult executeSyncTurn(String query, Memory sessionMemory, int traceStartIndex) {
         AgentResult result = agent.run(query, sessionMemory);
         if (showTrace) {
-            printTurnTrace(result.trace(), traceStartIndex);
+            int safeStartIndex = resolveTurnTraceStart(result.trace(), query, traceStartIndex);
+            printTurnTrace(result.trace(), safeStartIndex);
         }
         out.printf("Agent (%d步) > %s%n", result.stepsUsed(), result.finalAnswer());
         return result;
     }
 
     /**
-     * 解析并执行交互终端内置斜杠命令（如 {@code /help}、{@code /tools}、{@code /trace}、{@code /stream}、{@code /reset}）。
+     * 在发生摘要压缩或滑动窗口裁剪后，定位本轮 USER 消息在最新轨迹中的安全起始下标。
+     */
+    private static int resolveTurnTraceStart(List<Message> fullTrace, String query, int fallbackIndex) {
+        if (fallbackIndex < fullTrace.size()) {
+            return fallbackIndex;
+        }
+        for (int i = fullTrace.size() - 1; i >= 0; i--) {
+            Message msg = fullTrace.get(i);
+            if (msg.role() == Message.Role.USER && query.equals(msg.content())) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 解析并执行交互终端内置斜杠命令（如 {@code /help}、{@code /tools}、{@code /memory}、{@code /trace}、{@code /stream}、{@code /reset}）。
      *
      * @return 若输入属于斜杠命令并已处理则返回 {@code true}，否则返回 {@code false} 交由 Agent 推理
      */
@@ -219,6 +236,10 @@ public class InteractiveChatConsole {
                 for (Tool tool : agent.toolRegistry().allTools()) {
                     out.printf("  - %s: %s%n", tool.name(), tool.description());
                 }
+                return true;
+            }
+            case "/memory" -> {
+                printMemoryStatus(sessionMemory);
                 return true;
             }
             case "/trace" -> {
@@ -238,6 +259,28 @@ public class InteractiveChatConsole {
             default -> {
                 return false;
             }
+        }
+    }
+
+    /**
+     * 展示当前会话记忆的上下文窗口占用、摘要触发水位及历史摘要状态。
+     */
+    private void printMemoryStatus(Memory sessionMemory) {
+        out.println("当前上下文记忆状态：");
+        out.printf("  消息条数   : %d / %d%n",
+            sessionMemory.snapshot().size(), sessionMemory.config().maxMessages());
+        out.printf("  估算 Token : %d / %d（摘要触发水位: %d）%n",
+            sessionMemory.estimateTokens(),
+            sessionMemory.config().maxTokens(),
+            sessionMemory.config().summarizeTriggerTokens());
+        out.printf("  工具截断阈值: %d 字符 | 保留近期回合: %d%n",
+            sessionMemory.config().maxToolOutputChars(),
+            sessionMemory.config().recentTurnsToKeep());
+        if (sessionMemory.hasSummary()) {
+            out.println("  历史摘要   : 已激活");
+            out.println("  摘要内容   : " + sessionMemory.currentSummary());
+        } else {
+            out.println("  历史摘要   : 尚未触发");
         }
     }
 
@@ -276,6 +319,7 @@ public class InteractiveChatConsole {
     private void printHelp() {
         out.println("可用命令：");
         out.println("  /tools   查看当前 Agent 可调用的工具列表");
+        out.println("  /memory  查看当前上下文 Token 占用与历史摘要状态");
         out.println("  /trace   开启/关闭每轮 ReAct 思考与工具调用轨迹");
         out.println("  /stream  开启/关闭实时流式输出");
         out.println("  /reset   清空多轮对话记忆，开启新会话");
